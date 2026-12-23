@@ -1,9 +1,18 @@
+export type ResultKind = 'stichwort' | 'besitzer' | 'umkreis' | 'koordinate';
+const RESULT_KINDS: string[] = ['stichwort', 'besitzer', 'umkreis', 'koordinate'];
+
 export type Route =
   | { name: 'home' }
   | { name: 'list' }
   /** code/waypoint: Karte auf dieses Ziel ausrichten, mit Linie vom Standort */
   | { name: 'map'; code?: string; waypoint?: string }
   | { name: 'fieldnotes' }
+  | { name: 'search' }
+  /** alle gespeicherten Caches nach Entfernung, unabhängig von der gewählten Liste */
+  | { name: 'near' }
+  /** Suchergebnis: Stichwort, Besitzer, Umkreis um einen Cache oder um eine Koordinate ("lat,lon") */
+  | { name: 'results'; kind: ResultKind; q: string }
+  | { name: 'backup' }
   | { name: 'lists' }
   /** "Gehe zu": beliebige Koordinate eingeben */
   | { name: 'goto' }
@@ -16,7 +25,7 @@ export type Route =
 
 /**
  * Einfaches Hash-Routing:
- *   #/liste, #/listen, #/karte, #/karte/GC123[/PK123], #/import, #/fieldnotes, #/log/GC123, #/cache/GC123, #/nav/GC123, #/nav/GC123/PK123 – leer = Startseite
+ *   #/liste, #/naehe, #/suche, #/treffer/stichwort/wald, #/sichern, #/listen, #/karte, #/karte/GC123[/PK123], #/import, #/fieldnotes, #/log/GC123, #/cache/GC123, #/nav/GC123, #/nav/GC123/PK123 – leer = Startseite
  */
 export function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
@@ -27,6 +36,16 @@ export function parseHash(hash: string): Route {
       return parts[1] ? { name: 'map', code: parts[1], waypoint: parts[2] } : { name: 'map' };
     case 'fieldnotes':
       return { name: 'fieldnotes' };
+    case 'suche':
+      return { name: 'search' };
+    case 'naehe':
+      return { name: 'near' };
+    case 'sichern':
+      return { name: 'backup' };
+    case 'treffer':
+      return RESULT_KINDS.includes(parts[1]) && parts[2]
+        ? { name: 'results', kind: parts[1] as ResultKind, q: parts[2] }
+        : { name: 'search' };
     case 'listen':
       return { name: 'lists' };
     case 'gehezu':
@@ -61,6 +80,14 @@ export function hashFor(r: Route): string {
         : '#/karte';
     case 'fieldnotes':
       return '#/fieldnotes';
+    case 'search':
+      return '#/suche';
+    case 'near':
+      return '#/naehe';
+    case 'backup':
+      return '#/sichern';
+    case 'results':
+      return `#/treffer/${r.kind}/${encodeURIComponent(r.q)}`;
     case 'lists':
       return '#/listen';
     case 'goto':

@@ -1,77 +1,124 @@
 import { useEffect, useState } from 'preact/hooks';
 import { getAllFieldNotes, getAllSummaries } from '../db';
+import { formatAgo } from '../format';
+import { usePosition } from '../hooks/usePosition';
+import { Header, IconButton } from '../components/Header';
+import { MenuButton } from '../components/Menu';
+import { Dialog } from '../components/Dialog';
+import { LocationStatus } from '../components/LocationStatus';
+import { Icon, type IconName } from '../icons/Icon';
+import type { Route } from '../routes';
 
 interface Props {
-  onList: () => void;
-  onMap: () => void;
-  onFieldNotes: () => void;
-  onGoto: () => void;
-  onImport: () => void;
+  go: (r: Route) => void;
 }
 
-/** Startseite mit Kacheln, angelehnt an das c:geo-Hauptmenü. */
-export function Home({ onList, onMap, onFieldNotes, onGoto, onImport }: Props) {
-  const [count, setCount] = useState<number | null>(null);
-  const [notes, setNotes] = useState<number | null>(null);
+interface Stats {
+  total: number;
+  found: number;
+  lastImport: number;
+  pendingLogs: number;
+}
+
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString('de-DE')} ${n === 1 ? one : many}`;
+
+/** Startseite wie in c:geo: Stand der Daten in der Mitte, Schnellstart und Standort unten. */
+export function Home({ go }: Props) {
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [about, setAbout] = useState(false);
+  const position = usePosition();
 
   useEffect(() => {
-    getAllSummaries().then((c) => setCount(c.length)).catch(() => setCount(0));
-    getAllFieldNotes().then((n) => setNotes(n.filter((x) => !x.exported).length)).catch(() => setNotes(0));
+    Promise.all([getAllSummaries(), getAllFieldNotes()])
+      .then(([c, n]) =>
+        setStats({
+          total: c.length,
+          found: c.filter((x) => x.found).length,
+          lastImport: c.reduce((m, x) => Math.max(m, x.importedAt), 0),
+          pendingLogs: n.filter((x) => !x.exported).length,
+        }),
+      )
+      .catch(() => setStats({ total: 0, found: 0, lastImport: 0, pendingLogs: 0 }));
   }, []);
 
   return (
     <div class="screen home">
-      <header class="header home-header">
-        <img src={`${import.meta.env.BASE_URL}icons/favicon.svg`} width="32" height="32" alt="" />
-        <div class="header-title">Dosenfinder</div>
-      </header>
-      <div class="tiles">
-        <button class="tile" onClick={onList}>
-          <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-            <rect x="4" y="4" width="48" height="48" rx="10" fill="#1f8a4c" />
-            <path d="M15 19h26M15 28h26M15 37h18" stroke="#fff" stroke-width="4" stroke-linecap="round" />
+      <Header
+        icon={<img src={`${import.meta.env.BASE_URL}icons/favicon.svg`} width="32" height="32" alt="" />}
+        title="Dosenfinder"
+        actions={
+          <>
+            <IconButton icon="search" label="Suche" onClick={() => go({ name: 'search' })} />
+            <IconButton icon="clock" label="Fundhistorie" onClick={() => go({ name: 'fieldnotes' })} />
+            <MenuButton
+              items={[
+                { icon: 'target', label: 'Gehe zu', onClick: () => go({ name: 'goto' }) },
+                { icon: 'import', label: 'Importieren', onClick: () => go({ name: 'import' }) },
+                { icon: 'list', label: 'Listen verwalten', onClick: () => go({ name: 'lists' }) },
+                { icon: 'save', label: 'Sichern / Wiederherstellen', onClick: () => go({ name: 'backup' }) },
+                { icon: 'info', label: 'Über Dosenfinder', onClick: () => setAbout(true) },
+              ]}
+            />
+          </>
+        }
+      />
+
+      <main class="home-main">
+        {!!stats?.pendingLogs && (
+          <button class="reminder" onClick={() => go({ name: 'fieldnotes' })}>
+            <Icon name="pen" size={28} />
+            <span>{plural(stats.pendingLogs, 'Log', 'Logs')} noch nicht exportiert</span>
+            <b>Exportieren</b>
+          </button>
+        )}
+
+        <div class="home-status">
+          <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
+            <rect x="0.500" y="0.500" width="95" height="95" rx="8" fill="#1f1f1f" stroke="#3a3a3a" />
+            <rect x="28" y="22" width="40" height="12" rx="4" fill="#f39200" />
+            <path d="M31 38h34v30a7 7 0 0 1-7 7H38a7 7 0 0 1-7-7z" fill="#f39200" />
+            <path d="M39 55l6.500 6.500L58 49" fill="none" stroke="#1f1f1f" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
-          <span class="tile-label">Caches</span>
-          <span class="tile-sub">{count === null ? '' : `${count} gespeichert`}</span>
-        </button>
-        <button class="tile" onClick={onMap}>
-          <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-            <rect x="4" y="4" width="48" height="48" rx="10" fill="#1d5fb4" />
-            <path d="M14 18l9-4 10 4 9-4v24l-9 4-10-4-9 4z" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" />
-            <path d="M23 14v24M33 18v24" stroke="#fff" stroke-width="3" />
-          </svg>
-          <span class="tile-label">Karte</span>
-          <span class="tile-sub">Caches in der Umgebung</span>
-        </button>
-        <button class="tile" onClick={onFieldNotes}>
-          <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-            <rect x="4" y="4" width="48" height="48" rx="10" fill="#6a5acd" />
-            <path d="M17 14h16l7 7v21H17z" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" />
-            <path d="M22 28l4 4 8-8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span class="tile-label">Field Notes</span>
-          <span class="tile-sub">{notes === null ? '' : notes === 0 ? 'keine neuen' : `${notes} neu`}</span>
-        </button>
-        <button class="tile" onClick={onGoto}>
-          <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-            <rect x="4" y="4" width="48" height="48" rx="10" fill="#c5262c" />
-            <circle cx="28" cy="28" r="13" fill="none" stroke="#fff" stroke-width="3" />
-            <path d="M28 10v8M28 38v8M10 28h8M38 28h8" stroke="#fff" stroke-width="3" stroke-linecap="round" />
-            <circle cx="28" cy="28" r="3.5" fill="#fff" />
-          </svg>
-          <span class="tile-label">Gehe zu</span>
-          <span class="tile-sub">Koordinate ansteuern</span>
-        </button>
-        <button class="tile" onClick={onImport}>
-          <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-            <rect x="4" y="4" width="48" height="48" rx="10" fill="#e07b00" />
-            <path d="M28 14v20m-9-9l9 9 9-9M16 41h24" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-          </svg>
-          <span class="tile-label">Importieren</span>
-          <span class="tile-sub">GPX / Pocket Query</span>
-        </button>
-      </div>
-      <p class="home-footer">Version {__APP_VERSION__}</p>
+          {stats && stats.total > 0 && (
+            <>
+              <h2>Auf dem Gerät</h2>
+              <p class="home-count">{plural(stats.total, 'Cache', 'Caches')} · {stats.found.toLocaleString('de-DE')} gefunden</p>
+              <p class="muted">Letzter Import {formatAgo(stats.lastImport)}</p>
+            </>
+          )}
+          {stats && stats.total === 0 && (
+            <>
+              <h2>Noch keine Caches</h2>
+              <p class="muted">Lade eine Pocket Query oder GPX-Datei, dann geht es los.</p>
+            </>
+          )}
+        </div>
+
+        <div class="quicklaunch">
+          <QuickButton icon="target" label="Gehe zu" onClick={() => go({ name: 'goto' })} />
+          <QuickButton icon="import" label="Importieren" onClick={() => go({ name: 'import' })} />
+          <QuickButton icon="save" label="Sichern" onClick={() => go({ name: 'backup' })} />
+        </div>
+        <LocationStatus position={position} />
+      </main>
+
+      {about && (
+        <Dialog title="Über Dosenfinder" onClose={() => setAbout(false)} actions={<button class="text-btn" onClick={() => setAbout(false)}>Schließen</button>}>
+          <p>Version {__APP_VERSION__}</p>
+          <p>Findet Caches aus GPX-Dateien und Pocket Queries, auch ohne Netz. Alle Daten bleiben auf diesem Gerät.</p>
+          <p class="muted">Aufbau und Bedienung nach dem Vorbild von c:geo. Kein Angebot von geocaching.com oder c:geo.</p>
+          <p class="muted">Kartendaten: © OpenStreetMap-Mitwirkende.</p>
+        </Dialog>
+      )}
     </div>
+  );
+}
+
+function QuickButton({ icon, label, onClick }: { icon: IconName; label: string; onClick: () => void }) {
+  return (
+    <button onClick={onClick}>
+      <span><Icon name={icon} size={28} /></span>
+      {label}
+    </button>
   );
 }

@@ -2,7 +2,10 @@ import { useEffect, useState } from 'preact/hooks';
 import { deleteFieldNote, getFieldNote, getSummary, saveFieldNote } from '../db';
 import { FIELD_NOTE_TYPES, fromLocalInput, toLocalInput, typesFor, type FieldNote, type FieldNoteType } from '../fieldnotes';
 import { clearDraft, loadDraft, saveDraft, type LogDraft } from '../logDraft';
-import { Header } from '../components/Header';
+import { Header, IconButton } from '../components/Header';
+import { MenuButton } from '../components/Menu';
+import { Confirm } from '../components/Dialog';
+import { TypeIcon } from '../components/TypeIcon';
 import type { CacheSummary } from '../types';
 
 interface Props {
@@ -50,7 +53,7 @@ export function LogScreen({ code, onDone }: Props) {
     saveDraft(code, next);
   };
 
-  if (!data) return <div class="screen"><Header title="Loggen" onBack={onDone} /></div>;
+  if (!data) return <div class="screen"><Header title="Besuch loggen" onBack={onDone} /></div>;
 
   const options = data.summary ? typesFor(data.summary.type) : (Object.keys(FIELD_NOTE_TYPES) as FieldNoteType[]);
 
@@ -77,8 +80,19 @@ export function LogScreen({ code, onDone }: Props) {
 
   return (
     <div class="screen">
-      <Header title={data.existing ? 'Field Note bearbeiten' : 'Loggen'} subtitle={data.summary?.name ?? code} onBack={onDone} />
-      <div class="content">
+      <Header
+        title={data.summary?.name ?? code}
+        subtitle={data.existing ? 'Log bearbeiten' : 'Besuch loggen'}
+        icon={data.summary && <TypeIcon type={data.summary.type} found={data.summary.found} size={28} />}
+        onBack={onDone}
+        actions={
+          <>
+            <IconButton icon="save" label="Speichern" disabled={busy} onClick={() => void save()} />
+            {data.existing && <MenuButton items={[{ icon: 'trash', label: 'Log löschen', danger: true, onClick: () => setConfirmDelete(true) }]} />}
+          </>
+        }
+      />
+      <main class="content log-form">
         {restored && (
           <div class="draft-hint">
             <span>Nicht gespeicherter Entwurf wiederhergestellt.</span>
@@ -94,47 +108,30 @@ export function LogScreen({ code, onDone }: Props) {
             </button>
           </div>
         )}
-        <div class="filter-section-title">Logtyp</div>
-        <div class="log-types">
-          {options.map((t) => (
-            <button class={`log-type-btn ${type === t ? 'on' : ''}`} onClick={() => edit({ type: t })} aria-pressed={type === t}>
-              {FIELD_NOTE_TYPES[t].label}
-            </button>
-          ))}
+        <div class="log-head-row">
+          <select class="log-pick" value={type} aria-label="Logtyp" onChange={(e) => edit({ type: (e.target as HTMLSelectElement).value as FieldNoteType })}>
+            {options.map((t) => <option value={t}>{FIELD_NOTE_TYPES[t].label}</option>)}
+          </select>
+          <input class="log-pick" type="datetime-local" value={date} aria-label="Datum und Uhrzeit" onInput={(e) => edit({ date: (e.target as HTMLInputElement).value })} />
         </div>
-
-        <label class="filter-section-title" for="log-date">Datum und Uhrzeit</label>
-        <input id="log-date" class="field" type="datetime-local" value={date} onInput={(e) => edit({ date: (e.target as HTMLInputElement).value })} />
-
-        <label class="filter-section-title" for="log-text">Text</label>
         <textarea
-          id="log-text"
-          class="field"
-          rows={6}
+          class="field log-text-field"
+          rows={9}
           value={text}
-          placeholder="Was du später als Log schreiben willst – du kannst ihn auf geocaching.com noch ändern."
+          maxLength={4000}
+          aria-label="Log-Text"
+          placeholder="Log-Text"
           onInput={(e) => edit({ text: (e.target as HTMLTextAreaElement).value })}
         />
-
-        <button class="primary-btn" disabled={busy} onClick={save}>Speichern</button>
+        <div class="log-count">{text.length} / 4000</div>
+        <button class="primary-btn" disabled={busy} onClick={() => void save()}>Speichern</button>
         <p class="nav-hint log-info">
-          Wird nur auf diesem Handy gespeichert. Hochladen auf geocaching.com über „Field Notes → Exportieren“.
+          Wird nur auf diesem Handy gespeichert. Auf geocaching.com kommt der Log über „Fundhistorie → Exportieren“.
         </p>
-
-        {data.existing && (
-          <div class="danger-zone">
-            {!confirmDelete ? (
-              <button class="text-btn danger" onClick={() => setConfirmDelete(true)}>Field Note löschen</button>
-            ) : (
-              <div class="confirm">
-                <span>Diese Field Note wirklich löschen?</span>
-                <button class="text-btn danger" onClick={remove}>Ja, löschen</button>
-                <button class="text-btn" onClick={() => setConfirmDelete(false)}>Abbrechen</button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      </main>
+      {confirmDelete && (
+        <Confirm title="Log löschen" text="Diesen Log wirklich löschen?" yes="Löschen" onYes={remove} onClose={() => setConfirmDelete(false)} />
+      )}
     </div>
   );
 }

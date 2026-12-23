@@ -1,59 +1,94 @@
-import { TYPE_STYLE } from '../components/TypeIcon';
+import { TYPE_STYLE } from '../icons/shapes';
 import type { CacheType } from '../types';
 
-/** Pixelgröße eines Markers auf der Karte (CSS-Pixel) */
-export const ICON_SIZE = 30;
+/** Größe eines Markers auf der Karte in CSS-Pixeln: runde Scheibe mit Spitze nach unten */
+export const ICON_WIDTH = 38;
+export const ICON_HEIGHT = 44;
 
-export function iconName(type: CacheType, found: boolean): string {
-  return `cache-${type}${found ? '-found' : ''}`;
+export type IconState = 'open' | 'found' | 'log' | 'dnf';
+export const ICON_STATES: IconState[] = ['open', 'found', 'log', 'dnf'];
+
+export function iconName(type: CacheType, state: IconState): string {
+  return `cache-${type}-${state}`;
 }
 
+function canvas(width: number, height: number, ratio: number): CanvasRenderingContext2D {
+  const el = document.createElement('canvas');
+  el.width = Math.round(width * ratio);
+  el.height = Math.round(height * ratio);
+  const ctx = el.getContext('2d')!;
+  ctx.scale(ratio, ratio);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  return ctx;
+}
+
+const imageOf = (ctx: CanvasRenderingContext2D) => ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+
 /**
- * Zeichnet die Typ-Symbole (gleiche Optik wie in der Liste) als Bilder für die Karte.
+ * Zeichnet die Typ-Symbole (gleiche Bilder wie in der Liste) als Marker für die Karte.
  * Gezeichnet wird in Geräteauflösung, damit sie auf dem iPhone scharf sind.
  */
-export function createIcon(type: CacheType, found: boolean, pixelRatio: number): ImageData {
-  const size = Math.round(ICON_SIZE * pixelRatio);
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.scale(pixelRatio, pixelRatio);
-
+export function createIcon(type: CacheType, state: IconState, ratio: number): ImageData {
+  const ctx = canvas(ICON_WIDTH, ICON_HEIGHT, ratio);
   const s = TYPE_STYLE[type];
-  // Kasten mit dunklem Rand, damit er auf hellen Karten auffällt
-  ctx.fillStyle = s.color;
-  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-  ctx.lineWidth = 1.5;
+  // Spitze zeigt auf den genauen Punkt
+  ctx.fillStyle = '#383838';
+  ctx.fill(new Path2D('M18 43.500l-6-9h12z'));
   ctx.beginPath();
-  ctx.roundRect(2, 2, 24, 24, 6);
-  ctx.fill();
-  ctx.stroke();
-
+  ctx.arc(18, 19, 16, 0, Math.PI * 2);
   ctx.fillStyle = '#fff';
-  ctx.font = '700 11px -apple-system, system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(s.label, 14, 14.5);
-
-  if (found) {
-    ctx.fillStyle = '#fff';
-    ctx.strokeStyle = '#000';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(24, 24, 5.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.strokeStyle = '#1f8a4c';
-    ctx.lineWidth = 1.8;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(21.4, 24.2);
-    ctx.lineTo(23.3, 26.1);
-    ctx.lineTo(26.8, 22.4);
-    ctx.stroke();
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = '#383838';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(18, 19, 13.8, 0, Math.PI * 2);
+  ctx.fillStyle = s.color;
+  ctx.fill();
+  // Bild aus dem 28er-Raster in die Scheibe setzen
+  ctx.save();
+  ctx.translate(18 - 14, 19 - 14);
+  for (const shape of s.shapes) {
+    const path = new Path2D(shape.d);
+    if (shape.fill) {
+      ctx.fillStyle = shape.fill;
+      ctx.fill(path);
+    }
+    if (shape.stroke) {
+      ctx.strokeStyle = shape.stroke;
+      ctx.lineWidth = shape.width ?? 1.5;
+      ctx.setLineDash(shape.dash ?? []);
+      ctx.stroke(path);
+      ctx.setLineDash([]);
+    }
   }
+  ctx.restore();
 
-  return ctx.getImageData(0, 0, size, size);
+  if (state !== 'open') {
+    // Plakette unten rechts: Haken = gefunden, Stift-Punkt = gespeicherter Log, Kreuz = nicht gefunden
+    ctx.beginPath();
+    ctx.arc(30, 29, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = state === 'log' ? '#ff7700' : '#fff';
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = '#1a1a1a';
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = state === 'found' ? '#12803c' : state === 'dnf' ? '#c8202a' : '#fff';
+    const mark = state === 'found' ? 'M27 29.300l2.100 2.100 3.900-4.200' : state === 'dnf' ? 'M27.700 26.700l4.600 4.600M32.300 26.700l-4.600 4.600' : 'M27.500 29h.01M30 29h.01M32.500 29h.01';
+    ctx.stroke(new Path2D(mark));
+  }
+  return imageOf(ctx);
+}
+
+/** Oranger Ring um den ausgewählten Marker, gleiche Größe und Lage wie die Marker */
+export function createRing(ratio: number): ImageData {
+  const ctx = canvas(ICON_WIDTH + 8, ICON_HEIGHT + 4, ratio);
+  ctx.beginPath();
+  ctx.arc(22, 23, 19.5, 0, Math.PI * 2);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#f39200';
+  ctx.stroke();
+  return imageOf(ctx);
 }

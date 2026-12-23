@@ -79,6 +79,7 @@ export async function saveImport(result: ParseResult, listId?: string): Promise<
       stats.updatedCaches++;
       // "Gefunden" nie durch einen späteren Import ohne Fund-Markierung verlieren
       summary.found = summary.found || existing.found;
+      if (existing.dnf && !summary.found) summary.dnf = true;
     } else {
       stats.newCaches++;
     }
@@ -126,6 +127,11 @@ export async function saveImport(result: ParseResult, listId?: string): Promise<
 
 export async function getAllSummaries(): Promise<CacheSummary[]> {
   return (await db()).getAll('caches');
+}
+
+/** Codes aller gespeicherten Caches (ohne die Daten zu laden) */
+export async function getCacheCodes(): Promise<Set<string>> {
+  return new Set(await (await db()).getAllKeys('caches'));
 }
 
 export async function getSummary(code: string): Promise<CacheSummary | undefined> {
@@ -333,11 +339,13 @@ export async function restoreBackup(b: unknown): Promise<{ caches: number; field
 
 /* ---------- Gefunden von Hand ---------- */
 
-export async function setFound(code: string, found: boolean): Promise<void> {
+export type FoundState = 'found' | 'dnf' | 'none';
+
+export async function setFoundState(code: string, state: FoundState): Promise<void> {
   const d = await db();
   const tx = d.transaction('caches', 'readwrite');
   const c = await tx.store.get(code);
-  if (c) await tx.store.put({ ...c, found });
+  if (c) await tx.store.put({ ...c, found: state === 'found', dnf: state === 'dnf' });
   await tx.done;
 }
 

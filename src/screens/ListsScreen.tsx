@@ -1,7 +1,8 @@
 import { useState } from 'preact/hooks';
 import { createList, deleteList, renameList } from '../db';
 import { useLists } from '../hooks/useLists';
-import { Header } from '../components/Header';
+import { Header, IconButton } from '../components/Header';
+import { Confirm } from '../components/Dialog';
 
 interface Props {
   onBack: () => void;
@@ -22,9 +23,11 @@ export function ListsScreen({ onBack }: Props) {
     await state.reload();
   };
 
+  const deleting = state.lists.find((l) => l.id === confirmDelete);
+
   return (
     <div class="screen">
-      <Header title="Listen" subtitle={`${state.lists.length} eigene Listen`} onBack={onBack} />
+      <Header title="Listen verwalten" subtitle={state.lists.length === 1 ? '1 eigene Liste' : `${state.lists.length} eigene Listen`} onBack={onBack} />
       <div class="content">
         <p class="muted">
           Listen sortieren deine Caches, z. B. „Urlaub Harz“ oder „Mysteries gelöst“. Ein Cache kann in mehreren Listen
@@ -43,7 +46,7 @@ export function ListsScreen({ onBack }: Props) {
         </div>
       </div>
 
-      <ul class="cache-list">
+      <ul class="list-items">
         {state.lists.map((l) => (
           <li key={l.id} class="list-item">
             {editing === l.id ? (
@@ -61,34 +64,32 @@ export function ListsScreen({ onBack }: Props) {
                   Speichern
                 </button>
               </div>
-            ) : confirmDelete === l.id ? (
-              <div class="confirm">
-                <span>Liste „{l.name}“ löschen? Die Caches bleiben erhalten.</span>
-                <button
-                  class="text-btn danger"
-                  onClick={async () => {
-                    await deleteList(l.id);
-                    setConfirmDelete(null);
-                    await state.reload();
-                  }}
-                >
-                  Ja, löschen
-                </button>
-                <button class="text-btn" onClick={() => setConfirmDelete(null)}>Abbrechen</button>
-              </div>
             ) : (
               <div class="list-row">
                 <div class="cache-main">
                   <div class="cache-name">{l.name}</div>
-                  <div class="cache-meta">{state.countFor(l.id)} Caches</div>
+                  <div class="cache-meta">{state.countFor(l.id) === 1 ? '1 Cache' : `${state.countFor(l.id)} Caches`}</div>
                 </div>
-                <button class="text-btn" onClick={() => { setEditing(l.id); setEditName(l.name); }}>Umbenennen</button>
-                <button class="text-btn danger" onClick={() => setConfirmDelete(l.id)}>Löschen</button>
+                <IconButton icon="pen" label={`${l.name} umbenennen`} onClick={() => { setEditing(l.id); setEditName(l.name); }} />
+                <IconButton icon="trash" label={`${l.name} löschen`} onClick={() => setConfirmDelete(l.id)} />
               </div>
             )}
           </li>
         ))}
       </ul>
+      {deleting && (
+        <Confirm
+          title="Liste löschen"
+          text={`Liste „${deleting.name}“ löschen? Die Caches bleiben erhalten.`}
+          yes="Löschen"
+          onYes={async () => {
+            await deleteList(deleting.id);
+            setConfirmDelete(null);
+            await state.reload();
+          }}
+          onClose={() => setConfirmDelete(null)}
+        />
+      )}
       {state.lists.length === 0 && <div class="empty">Noch keine eigenen Listen.</div>}
     </div>
   );

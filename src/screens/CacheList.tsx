@@ -1,164 +1,239 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
-import { addToList, deleteCaches, getAllSummaries, getDetails, getSummary, getUserData, removeFromList } from '../db';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { addToList, createList, deleteCaches, getAllFieldNotes, getAllSummaries, getDetails, getSummary, getUserData, removeFromList } from '../db';
 import { buildGpx } from '../gpx/export';
 import { shareOrDownload } from '../share';
 import { listingWaypoints } from '../waypoints';
 import { useLists } from '../hooks/useLists';
-import { ListPicker } from '../components/ListPicker';
-import { bearing, cardinal, distance, formatDistance, formatRating } from '../geo';
-import { isDefault, loadFilters, matches, saveFilters, type Filters } from '../filters';
+import { bearing, distance, type LatLon } from '../geo';
+import { formatCoordsDot, parseCoords } from '../format';
+import { filterText, isDefault, loadFilters, matches, saveFilters, type Filters } from '../filters';
 import { usePosition } from '../hooks/usePosition';
-import { Header } from '../components/Header';
-import { TypeIcon } from '../components/TypeIcon';
+import { Header, IconButton } from '../components/Header';
+import { MenuButton } from '../components/Menu';
+import { ChoiceDialog, Confirm } from '../components/Dialog';
 import { FilterPanel } from '../components/FilterPanel';
+import { CacheRow, CACHE_ROW_HEIGHT } from '../components/CacheRow';
+import { VirtualRows } from '../components/VirtualRows';
+import { HeadingVar } from '../components/HeadingVar';
+import { Icon } from '../icons/Icon';
+import { markFor } from '../marks';
+import type { FieldNote } from '../fieldnotes';
 import type { CacheSummary, CacheType } from '../types';
-import { hashFor } from '../routes';
-import { compareBy, loadSort, matchesSearch, saveSort, SORT_LABELS, type SortKey } from '../sort';
+import { hashFor, type ResultKind } from '../routes';
+import { compareBy, loadSort, matchesSearch, normalize, saveSort, SORT_LABELS, type SortKey } from '../sort';
+
+export type ListMode =
+  /** gewählte eigene Liste */
+  | { kind: 'list' }
+  /** alle Caches nach Entfernung */
+  | { kind: 'near' }
+  | { kind: 'results'; result: ResultKind; q: string };
 
 interface Props {
-  onBack: () => void;
+  mode: ListMode;
+  onBack?: () => void;
   onImport: () => void;
+  onMap: () => void;
+  onFieldNotes: () => void;
 }
 
-/** Scrollposition und Suche merken, damit "Details → Zurück" an derselben Stelle der Liste landet */
-let savedScroll = 0;
-let savedQuery = '';
+/** Scrollposition merken, damit "Details → Zurück" an derselben Stelle der Liste landet */
+const savedScroll = new Map<string, number>();
 
-export function CacheList({ onBack, onImport }: Props) {
+/** "Filter" auf der Suchseite: Liste mit offenem Filter zeigen */
+let openFilterOnce = false;
+export function openFilterNext(): void {
+  openFilterOnce = true;
+}
+
+const plural = (n: number) => `${n.toLocaleString('de-DE')} ${n === 1 ? 'Cache' : 'Caches'}`;
+
+export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props) {
+  const key = mode.kind === 'results' ? `${mode.result}/${mode.q}` : mode.kind;
   const [caches, setCaches] = useState<CacheSummary[] | null>(null);
+  const [notes, setNotes] = useState<Map<string, FieldNote>>(new Map());
   const [filters, setFilters] = useState<Filters>(loadFilters);
-  const [showFilters, setShowFilters] = useState(false);
-  const [query, setQueryState] = useState(savedQuery);
-  const [sort, setSortState] = useState<SortKey>(loadSort);
+  const [showFilters, setShowFilters] = useState(() => {
+    const open = openFilterOnce;
+    openFilterOnce = false;
+    return open;
+  });
+  const [sort, setSortState] = useState<SortKey>(() => (mode.kind === 'list' ? loadSort() : 'distance'));
+  const [dialog, setDialog] = useState<'sort' | 'copy' | 'move' | 'delete' | 'remove' | null>(null);
+  /** null = Auswahlmodus aus */
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const [busy, setBusy] = useState('');
   const position = usePosition();
   const listsState = useLists();
-  const [showActions, setShowActions] = useState(false);
-  const setQuery = (q: string) => {
-    savedQuery = q;
-    setQueryState(q);
-  };
-  const setSort = (k: SortKey) => {
-    saveSort(k);
-    setSortState(k);
-  };
+  const main = useRef<HTMLElement>(null);
 
-  const reloadCaches = () => getAllSummaries().then(setCaches).catch(() => setCaches([]));
-
+  const reload = async () => {
+    const [c, n] = await Promise.all([getAllSummaries(), getAllFieldNotes()]);
+    setNotes(new Map(n.map((x) => [x.code, x])));
+    setCaches(c);
+  };
   useEffect(() => {
-    void reloadCaches();
+    reload().catch(() => setCaches([]));
   }, []);
 
   useEffect(() => {
-    if (caches && savedScroll > 0) {
-      const y = savedScroll;
-      requestAnimationFrame(() => window.scrollTo(0, y));
-    }
+    const y = savedScroll.get(key) ?? 0;
+    if (caches && y > 0) requestAnimationFrame(() => window.scrollTo(0, y));
   }, [caches]);
 
+  const setSort = (k: SortKey) => {
+    if (mode.kind === 'list') saveSort(k);
+    setSortState(k);
+  };
   const updateFilters = (f: Filters) => {
     setFilters(f);
     saveFilters(f);
   };
 
-  const availableTypes = useMemo(() => {
-    const set = new Set<CacheType>((caches ?? []).map((c) => c.type));
-    return [...set].sort();
-  }, [caches]);
+  const availableTypes = useMemo(() => [...new Set<CacheType>((caches ?? []).map((c) => c.type))].sort(), [caches]);
 
   const pos = position.status === 'ok' ? position.pos : null;
-
+  // Mittelpunkt einer Umkreis-Suche: ein Cache oder eine Koordinate
+  const center: LatLon | null = useMemo(() => {
+    if (mode.kind !== 'results') return null;
+    if (mode.result === 'umkreis') return (caches ?? []).find((c) => c.code === mode.q) ?? null;
+    return mode.result === 'koordinate' ? parseCoords(mode.q.replace(',', ', ')) : null;
+  }, [key, caches]);
+  const from = center ?? pos;
   // Position auf ~10 m runden, damit die Liste nicht bei jedem GPS-Zucken neu sortiert
-  const posKey = pos ? `${pos.lat.toFixed(4)},${pos.lon.toFixed(4)}` : '';
+  const posKey = from ? `${from.lat.toFixed(4)},${from.lon.toFixed(4)}` : '';
+
+  const inScope = useMemo(() => {
+    if (!caches) return [];
+    if (mode.kind === 'near') return caches;
+    if (mode.kind === 'list') return caches.filter((c) => listsState.inActive(c.code));
+    if (mode.result === 'stichwort') return caches.filter((c) => matchesSearch(c, mode.q));
+    if (mode.result === 'besitzer') return caches.filter((c) => normalize(c.owner).includes(normalize(mode.q)));
+    return caches.filter((c) => c.code !== mode.q);
+  }, [caches, key, listsState.active, listsState.memberships]);
 
   const rows = useMemo(() => {
-    if (!caches) return [];
-    const filtered = caches.filter((c) => listsState.inActive(c.code) && matches(c, filters) && matchesSearch(c, query));
-    const withDist = filtered.map((c) => ({
-      cache: c,
-      dist: pos ? distance(pos, c) : null,
-      dir: pos ? cardinal(bearing(pos, c)) : '',
-    }));
-    withDist.sort(compareBy(sort));
-    return withDist;
-  }, [caches, filters, posKey, query, sort, listsState.active, listsState.memberships]);
+    const list = inScope
+      .filter((c) => matches(c, filters))
+      .map((cache) => ({
+        cache,
+        dist: from ? distance(from, cache) : null,
+        bearing: from ? bearing(from, cache) : null,
+        mark: markFor(cache, notes.get(cache.code)),
+      }));
+    return list.sort(compareBy(sort));
+  }, [inScope, filters, posKey, sort, notes]);
 
   const total = caches?.length ?? 0;
-  const subtitle = caches === null ? 'Lade …' : rows.length === total ? `${total} Caches` : `${rows.length} von ${total} Caches`;
+  const codes = selected ? rows.map((r) => r.cache.code).filter((c) => selected.has(c)) : rows.map((r) => r.cache.code);
+  const activeList = mode.kind === 'list' ? listsState.lists.find((l) => l.id === listsState.active) : undefined;
+  const count = rows.length === inScope.length ? plural(rows.length) : `${rows.length} von ${plural(inScope.length)}`;
+  const which = selected ? `Ausgewählte (${codes.length})` : 'Alle';
+
+  const done = async () => {
+    setDialog(null);
+    setSelected(null);
+    await Promise.all([reload(), listsState.reload()]);
+  };
+
+  const exportGpx = async () => {
+    setBusy('Exportiere …');
+    try {
+      const items = [];
+      for (const code of codes) {
+        const [summary, details, user] = await Promise.all([getSummary(code), getDetails(code), getUserData(code)]);
+        if (summary) items.push({ summary, details: details && { ...details, waypoints: listingWaypoints(details, user) }, ownWaypoints: user.ownWaypoints });
+      }
+      const date = new Date().toISOString().slice(0, 10);
+      await shareOrDownload(buildGpx(items), `dosenfinder-${date}.gpx`, 'application/gpx+xml');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const title =
+    mode.kind === 'near' ? 'In der Nähe'
+      : mode.kind === 'list' ? <ListTitle state={listsState} total={total} />
+      : mode.result === 'stichwort' ? `„${mode.q}“`
+      : mode.result === 'besitzer' ? mode.q
+      : 'Im Umkreis';
+  const subtitle =
+    caches === null ? 'Lade …'
+      : selected ? `${codes.length} von ${rows.length} ausgewählt`
+      : mode.kind === 'near' ? `${count} aus allen Listen`
+      : mode.kind === 'results' && mode.result === 'umkreis' ? `${count} um ${(center as CacheSummary | null)?.name ?? mode.q}`
+      : mode.kind === 'results' && mode.result === 'koordinate' && center ? `um ${formatCoordsDot(center.lat, center.lon)}`
+      : count;
 
   return (
     <div class="screen">
       <Header
-        title="Caches"
+        title={title}
         subtitle={subtitle}
-        onBack={() => {
-          savedScroll = 0;
-          savedQuery = '';
+        onBack={onBack && (() => {
+          savedScroll.delete(key);
           onBack();
-        }}
+        })}
         actions={
-          total > 0 && (
-            <>
-              <button
-                class={`icon-btn ${!isDefault(filters) ? 'icon-btn-active' : ''}`}
-                onClick={() => setShowFilters(!showFilters)}
-                aria-label="Filter"
-                aria-expanded={showFilters}
-              >
-                <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M3 5h18l-7 8.5V20l-4-2v-4.5z" fill="currentColor" />
-                </svg>
-              </button>
-              <button class="icon-btn" onClick={() => setShowActions(true)} aria-label="Weitere Aktionen">
-                <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="12" cy="5" r="2" fill="currentColor" />
-                  <circle cx="12" cy="12" r="2" fill="currentColor" />
-                  <circle cx="12" cy="19" r="2" fill="currentColor" />
-                </svg>
-              </button>
-            </>
-          )
+          <>
+            {selected && <IconButton icon="close" label="Auswahlmodus beenden" onClick={() => setSelected(null)} />}
+            {!selected && mode.kind !== 'results' && total > 0 && <IconButton icon="map" label="Zeige auf Karte" onClick={onMap} />}
+            {!selected && total > 0 && (
+              <IconButton icon="filter" label="Filter" active={!isDefault(filters)} onClick={() => setShowFilters(!showFilters)} />
+            )}
+            <MenuButton
+              items={[
+                total > 0 && { icon: 'sort', label: 'Sortierung', onClick: () => setDialog('sort') },
+                total > 0 && !selected && { icon: 'select', label: 'Auswahlmodus', onClick: () => setSelected(new Set()) },
+                !!selected && {
+                  icon: 'invert',
+                  label: 'Auswahl invertieren',
+                  onClick: () => setSelected(new Set(rows.map((r) => r.cache.code).filter((c) => !selected.has(c)))),
+                },
+                codes.length > 0 && {
+                  icon: 'editlist',
+                  label: 'Caches verwalten',
+                  items: [
+                    !!activeList && { icon: 'move', label: `${which} in andere Liste verschieben`, onClick: () => setDialog('move') },
+                    { icon: 'copy', label: `${which} in andere Liste kopieren`, onClick: () => setDialog('copy') },
+                    !!activeList && { icon: 'close', label: `${which} aus Liste entfernen`, onClick: () => setDialog('remove') },
+                    { icon: 'trash', label: `${which} vom Gerät löschen`, danger: true, onClick: () => setDialog('delete') },
+                  ],
+                },
+                { icon: 'list', label: 'Listen verwalten', onClick: () => (location.hash = hashFor({ name: 'lists' })) },
+                { icon: 'import', label: 'Importieren', onClick: onImport },
+                {
+                  icon: 'share',
+                  label: 'Exportieren',
+                  items: [
+                    codes.length > 0 && { icon: 'share', label: 'GPX exportieren', onClick: () => void exportGpx() },
+                    { icon: 'pen', label: 'Field notes exportieren', onClick: onFieldNotes },
+                  ],
+                },
+              ]}
+            />
+          </>
         }
       />
 
-      {showActions && (
-        <BulkActions
-          codes={rows.map((r) => r.cache.code)}
-          listsState={listsState}
-          onClose={() => setShowActions(false)}
-          onDone={async () => {
-            setShowActions(false);
-            await Promise.all([reloadCaches(), listsState.reload()]);
-          }}
-        />
+      {total > 0 && (
+        <div class="filter-bar">
+          {!isDefault(filters) && (
+            <button class="filter-bar-filter" onClick={() => setShowFilters(!showFilters)}>
+              <Icon name="filter" size={18} />
+              <span>{filterText(filters)}</span>
+            </button>
+          )}
+          <button class="filter-bar-sort" onClick={() => setDialog('sort')} aria-label={`Sortierung: ${SORT_LABELS[sort]}`}>
+            <Icon name="sort" size={18} />
+            {SORT_LABELS[sort]}
+          </button>
+        </div>
       )}
 
       {showFilters && <FilterPanel filters={filters} availableTypes={availableTypes} onChange={updateFilters} />}
-
-      {total > 0 && (
-        <div class="list-tools list-tools-top">
-          <ListPicker state={listsState} total={total} />
-        </div>
-      )}
-
-      {total > 0 && (
-        <div class="list-tools">
-          <input
-            class="field search"
-            type="search"
-            placeholder="Suche: Name, Code, Owner"
-            value={query}
-            onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-            aria-label="Caches durchsuchen"
-          />
-          <select value={sort} onChange={(e) => setSort((e.target as HTMLSelectElement).value as SortKey)} aria-label="Sortierung">
-            {(Object.keys(SORT_LABELS) as SortKey[]).map((k) => (
-              <option value={k}>{SORT_LABELS[k]}</option>
-            ))}
-          </select>
-        </div>
-      )}
-
-      <PositionHint state={position.status} />
+      {!center && <PositionHint state={position.status} />}
+      {busy && <div class="position-hint">{busy}</div>}
 
       {caches !== null && total === 0 && (
         <div class="empty">
@@ -166,47 +241,138 @@ export function CacheList({ onBack, onImport }: Props) {
           <button class="primary-btn" onClick={onImport}>GPX importieren</button>
         </div>
       )}
-
       {total > 0 && rows.length === 0 && (
         <div class="empty">
           <p>
-            {query
-              ? `Kein Cache passt zu „${query}“.`
-              : listsState.active && listsState.countFor(listsState.active) === 0
-                ? 'Diese Liste ist leer. Caches fügst du über „⋯“ oder in den Cache-Details hinzu.'
-                : 'Kein Cache passt zum Filter.'}
+            {inScope.length > 0
+              ? 'Kein Cache passt zum Filter.'
+              : mode.kind === 'list'
+                ? 'Diese Liste ist leer. Caches fügst du über ⋮ → „Caches verwalten“ oder in den Cache-Details hinzu.'
+                : 'Keine passenden Caches gespeichert.'}
           </p>
+          {inScope.length > 0 && <button class="text-btn" onClick={() => setShowFilters(true)}>Filter ändern</button>}
         </div>
       )}
 
-      <ul class="cache-list">
-        {rows.map(({ cache: c, dist, dir }) => (
-          <li key={c.code}>
-            <a class="cache-row" href={hashFor({ name: 'cache', code: c.code })} onClick={() => (savedScroll = window.scrollY)}>
-            <TypeIcon type={c.type} found={c.found} dimmed={!c.available || c.archived} />
-            <div class="cache-main">
-              <div class={`cache-name ${c.archived ? 'archived' : ''} ${!c.available ? 'disabled' : ''}`}>{c.name}</div>
-              <div class="cache-meta">
-                {c.code} · D {formatRating(c.difficulty)} · T {formatRating(c.terrain)}
-                {c.container && ` · ${c.container}`}
-                {c.archived ? ' · Archiviert' : !c.available ? ' · Deaktiviert' : ''}
-              </div>
-            </div>
-            <div class="cache-dist">
-              {dist !== null ? (
-                <>
-                  <div>{formatDistance(dist)}</div>
-                  <div class="cache-dir">{dir}</div>
-                </>
-              ) : (
-                <div class="cache-dir">–</div>
-              )}
-            </div>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <HeadingVar target={main} />
+      <main ref={main}>
+        <VirtualRows
+          items={rows}
+          rowHeight={CACHE_ROW_HEIGHT}
+          keyOf={(r) => r.cache.code}
+          render={(r) => (
+            <CacheRow
+              cache={r.cache}
+              mark={r.mark}
+              dist={r.dist}
+              bearing={r.bearing}
+              selected={selected ? selected.has(r.cache.code) : undefined}
+              onOpen={() => savedScroll.set(key, window.scrollY)}
+              onToggle={() =>
+                setSelected((s) => {
+                  const next = new Set(s);
+                  if (!next.delete(r.cache.code)) next.add(r.cache.code);
+                  return next;
+                })
+              }
+            />
+          )}
+        />
+      </main>
+
+      {dialog === 'sort' && (
+        <ChoiceDialog
+          title="Sortierung"
+          value={sort}
+          options={(Object.keys(SORT_LABELS) as SortKey[]).map((k) => ({ value: k, label: SORT_LABELS[k] }))}
+          onSelect={(k) => {
+            setSort(k);
+            setDialog(null);
+            window.scrollTo(0, 0);
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {(dialog === 'copy' || dialog === 'move') && (
+        <ChoiceDialog
+          title={dialog === 'move' ? 'Verschieben nach' : 'Kopieren nach'}
+          options={[
+            ...listsState.lists.filter((l) => l.id !== activeList?.id).map((l) => ({ value: l.id, label: l.name })),
+            { value: '__new', label: 'Neue Liste …' },
+          ]}
+          onSelect={async (id) => {
+            let target = id;
+            if (id === '__new') {
+              const name = window.prompt('Name der neuen Liste');
+              if (!name?.trim()) return;
+              target = (await createList(name)).id;
+            }
+            await addToList(codes, target);
+            if (dialog === 'move' && activeList) await removeFromList(codes, activeList.id);
+            await done();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'remove' && activeList && (
+        <Confirm
+          title="Aus Liste entfernen"
+          text={`${plural(codes.length)} aus „${activeList.name}“ entfernen? Die Caches bleiben auf dem Gerät.`}
+          yes="Entfernen"
+          onYes={async () => {
+            await removeFromList(codes, activeList.id);
+            await done();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'delete' && (
+        <Confirm
+          title="Vom Gerät löschen"
+          text={`${plural(codes.length)} löschen? Logs, Notizen und Korrekturen bleiben erhalten.`}
+          yes="Löschen"
+          onYes={async () => {
+            await deleteCaches(codes);
+            await done();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
     </div>
+  );
+}
+
+/** Titel der Liste, zugleich Auswahl der eigenen Listen (wie der Listenname in c:geo). */
+export function ListTitle({ state, total, all = 'Alle' }: { state: ReturnType<typeof useLists>; total: number; all?: string }) {
+  const { lists, active, setActive, countFor } = state;
+  const name = lists.find((l) => l.id === active)?.name ?? all;
+  return (
+    <span class="title-select">
+      <span class="title-select-text">{name}</span>
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.500 4h9L6 9z" fill="currentColor" /></svg>
+      <select
+        value={active}
+        aria-label="Liste wählen"
+        onChange={(e) => {
+          const el = e.target as HTMLSelectElement;
+          if (el.value === '__manage') {
+            el.value = active;
+            location.hash = hashFor({ name: 'lists' });
+            return;
+          }
+          setActive(el.value);
+          window.scrollTo(0, 0);
+        }}
+      >
+        <option value="">Alle ({total})</option>
+        {lists.map((l) => (
+          <option value={l.id}>
+            {l.name} ({countFor(l.id)})
+          </option>
+        ))}
+        <option value="__manage">Listen verwalten …</option>
+      </select>
+    </span>
   );
 }
 
@@ -219,108 +385,4 @@ function PositionHint({ state }: { state: string }) {
     error: 'GPS-Position nicht verfügbar – keine Entfernungen.',
   };
   return <div class="position-hint">{text[state]}</div>;
-}
-
-/** Aktionen für alle gerade angezeigten Caches (wie die Mehrfachauswahl in c:geo). */
-function BulkActions(props: {
-  codes: string[];
-  listsState: ReturnType<typeof useLists>;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const { codes, listsState, onClose, onDone } = props;
-  const [target, setTarget] = useState(listsState.lists[0]?.id ?? '');
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  const activeList = listsState.lists.find((l) => l.id === listsState.active);
-  const n = codes.length;
-
-  return (
-    <div class="sheet-backdrop" onClick={onClose}>
-      <div class="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Aktionen">
-        <div class="sheet-title">{n === 1 ? '1 angezeigter Cache' : `${n} angezeigte Caches`}</div>
-
-        {listsState.lists.length > 0 ? (
-          <div class="sheet-row">
-            <select value={target} onChange={(e) => setTarget((e.target as HTMLSelectElement).value)} aria-label="Ziel-Liste">
-              {listsState.lists.map((l) => (
-                <option value={l.id}>{l.name}</option>
-              ))}
-            </select>
-            <button
-              class="secondary-btn"
-              disabled={!target || n === 0}
-              onClick={async () => {
-                await addToList(codes, target);
-                onDone();
-              }}
-            >
-              Zur Liste hinzufügen
-            </button>
-          </div>
-        ) : (
-          <p class="muted">
-            Noch keine eigenen Listen. <a href={hashFor({ name: 'lists' })}>Liste anlegen</a>
-          </p>
-        )}
-
-        <button
-          class="secondary-btn"
-          disabled={n === 0 || exporting}
-          onClick={async () => {
-            setExporting(true);
-            try {
-              const items = [];
-              for (const code of codes) {
-                const [summary, details, user] = await Promise.all([getSummary(code), getDetails(code), getUserData(code)]);
-                if (summary) items.push({ summary, details: details && { ...details, waypoints: listingWaypoints(details, user) }, ownWaypoints: user.ownWaypoints });
-              }
-              const date = new Date().toISOString().slice(0, 10);
-              await shareOrDownload(buildGpx(items), `dosenfinder-${date}.gpx`, 'application/gpx+xml');
-              onClose();
-            } finally {
-              setExporting(false);
-            }
-          }}
-        >
-          {exporting ? 'Exportiere …' : 'Als GPX exportieren'}
-        </button>
-
-        {activeList && (
-          <button
-            class="secondary-btn"
-            disabled={n === 0}
-            onClick={async () => {
-              await removeFromList(codes, activeList.id);
-              onDone();
-            }}
-          >
-            Aus „{activeList.name}“ entfernen
-          </button>
-        )}
-
-        {!confirmDelete ? (
-          <button class="text-btn danger" disabled={n === 0} onClick={() => setConfirmDelete(true)}>
-            {n === 1 ? '1 Cache' : `${n} Caches`} vom Handy löschen
-          </button>
-        ) : (
-          <div class="confirm">
-            <span>{n === 1 ? '1 Cache' : `${n} Caches`} löschen? Field Notes, Notizen und Korrekturen bleiben erhalten.</span>
-            <button
-              class="text-btn danger"
-              onClick={async () => {
-                await deleteCaches(codes);
-                onDone();
-              }}
-            >
-              Ja, löschen
-            </button>
-            <button class="text-btn" onClick={() => setConfirmDelete(false)}>Abbrechen</button>
-          </div>
-        )}
-
-        <button class="text-btn" onClick={onClose}>Schließen</button>
-      </div>
-    </div>
-  );
 }

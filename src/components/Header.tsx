@@ -1,28 +1,42 @@
 import type { ComponentChildren } from 'preact';
+import { Icon, type IconName } from '../icons/Icon';
 
 interface Props {
-  title: string;
-  subtitle?: string;
+  title: ComponentChildren;
+  subtitle?: ComponentChildren;
+  /** Symbol vor dem Titel, z. B. der Cache-Typ */
+  icon?: ComponentChildren;
   onBack?: () => void;
   actions?: ComponentChildren;
 }
 
-/** Kopfleiste im Stil von c:geo: dunkel, orange Linie unten. */
-export function Header({ title, subtitle, onBack, actions }: Props) {
+/** Kopfleiste im Stil von c:geo: Zurück, Symbol, Titel mit Untertitel, Aktionen als Symbole. */
+export function Header({ title, subtitle, icon, onBack, actions }: Props) {
   return (
-    <header class="header">
-      {onBack && (
-        <button class="icon-btn" onClick={onBack} aria-label="Zurück">
-          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z" fill="currentColor" />
-          </svg>
-        </button>
-      )}
+    <header class={`header ${onBack ? 'header-back' : ''}`}>
+      {onBack && <IconButton icon="back" label="Zurück" onClick={onBack} />}
+      {icon && <div class="header-icon">{icon}</div>}
       <div class="header-titles">
-        <div class="header-title">{title}</div>
+        <h1 class="header-title">{title}</h1>
         {subtitle && <div class="header-subtitle">{subtitle}</div>}
       </div>
       <div class="header-actions">{actions}</div>
     </header>
+  );
+}
+
+interface ButtonProps {
+  icon: IconName;
+  label: string;
+  onClick: () => void;
+  active?: boolean;
+  disabled?: boolean;
+}
+
+export function IconButton({ icon, label, onClick, active, disabled }: ButtonProps) {
+  return (
+    <button class={`icon-btn ${active ? 'icon-btn-active' : ''}`} onClick={onClick} disabled={disabled} aria-label={label} title={label}>
+      <Icon name={icon} />
+    </button>
   );
 }

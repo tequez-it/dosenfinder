@@ -6,7 +6,8 @@ export type PositionState =
   | { status: 'unsupported' }
   | { status: 'denied' }
   | { status: 'error'; message: string }
-  | { status: 'ok'; pos: LatLon; accuracy: number };
+  /** course: Bewegungsrichtung laut GPS in Grad, nur beim Gehen bekannt */
+  | { status: 'ok'; pos: LatLon; accuracy: number; course: number | null };
 
 /** Laufende GPS-Position. Läuft nur, solange die Komponente sichtbar ist. */
 export function usePosition(): PositionState {
@@ -23,6 +24,7 @@ export function usePosition(): PositionState {
           status: 'ok',
           pos: { lat: p.coords.latitude, lon: p.coords.longitude },
           accuracy: p.coords.accuracy,
+          course: p.coords.heading !== null && Number.isFinite(p.coords.heading) && p.coords.heading >= 0 ? p.coords.heading : null,
         }),
       (err) =>
         setState((prev) => {

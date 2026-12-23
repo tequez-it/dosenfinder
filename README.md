@@ -3,13 +3,16 @@
 Web-App (PWA) fürs iPhone, um Geocaches aus GPX-Dateien und Pocket Queries offline zu finden.
 Bedienung und Look angelehnt an c:geo. Alle Daten bleiben auf dem Gerät – es gibt keinen Server und keinen Login.
 
-**Stand 0.8.1:** Import (GPX / Pocket-Query-ZIP inkl. Wegpunkte), Cache-Liste nach Entfernung, Filter (Typ, D/T, gefunden),
-Cache-Details mit Reitern wie c:geo (Details, Beschreibung, Logbuch, Wegpunkte), Suche und Sortierung in der Liste, Navigation mit Kompass zu Cache oder Wegpunkt,
-Karte mit Cache-Symbolen, Ziel-Linie und Wegpunkten (OpenStreetMap, nur online), Field Notes (offline loggen, Export als geocache_visits.txt),
-persönliche Notiz, korrigierte Koordinaten, eigene Wegpunkte (auch per Projektion), Datensicherung als Datei, deutsche Attribut-Namen,
-eigene Listen (Import direkt in Liste, Sammelaktionen), Caches von Hand als gefunden markieren,
-Rätsel-Werkzeuge wie c:geo: Variablen, berechnete Koordinaten mit Formeln (Quersumme, BWW, ROT, römisch, Handy-Tastatur …),
-Koordinaten aus der Beschreibung übernehmen, Lösungsprüfer-Links, „Gehe zu“, GPX-Export.
+**Stand 0.9.0:**
+
+- **Bedienung wie c:geo:** feste Leiste unten (Start, Gespeichert, Karte, Suche, In der Nähe), Aktionen in Kopfleiste und ⋮-Menü
+- **Listen:** Kompassnadel je Cache, Farbstreifen für den Fundstatus, eigene Listen, Auswahlmodus, Sortierung, Filter
+- **Details:** Reiter Details, Beschreibung, Logbuch, Wegpunkte, Variablen; Sterne für D/T, Attribute als Symbole
+- **Kompass:** drehende Rose, Hinweis, Zielauswahl, wahlweise nur GPS
+- **Karte:** OpenStreetMap (nur online, angesehene Bereiche auch offline), Cache-Fenster, Wegpunkte, Linie zum Ziel
+- **Loggen:** offline, Export als geocache_visits.txt
+- **Rätsel:** Variablen, berechnete Koordinaten mit Formeln (auch Bereiche wie `[:0-9]`), Projektion, Lösungsprüfer
+- **Daten:** Import von GPX und Pocket-Query-ZIP, GPX-Export, Datensicherung als Datei
 
 ## Nutzung auf dem iPhone
 
@@ -33,7 +36,9 @@ src/
   gpx/        GPX-Parser, Datei-Import (GPX + ZIP), Zusammenführen der Logs und GPX-Export
   screens/    Startseite, Liste, Listen, Karte, Import, Details, Navigation, Field Notes
   map/        Karten-Symbole und Kartenstil
-  components/ Kopfleiste, Typ-Symbole, Filter
+  components/ Kopfleiste, Leiste unten, Menüs, Dialoge, Listenzeilen, Filter
+  icons/      selbst gezeichnete Symbole (Typen, Attribute, Bedienung)
+  marks.ts    Fund-Markierung (Farben und Statustext)
   db.ts       lokale Datenbank (IndexedDB)
   geo.ts      Entfernung, Richtung, Formatierung
   filters.ts  Filterlogik
