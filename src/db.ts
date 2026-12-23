@@ -1,6 +1,8 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { CacheDetails, CacheListInfo, CacheSummary, LatLonPair, ParseResult, UserData, Waypoint } from './types';
-import { countsAsFind, type FieldNote } from './fieldnotes';
+import { countsAsFind, foundAfter, type FieldNote } from './fieldnotes';
+import { mergeLogs } from './gpx/merge';
+import { allWaypoints } from './waypoints';
 
 /*
  * Lokale Datenbank im Browser (IndexedDB). Alles bleibt auf dem Gerät.
@@ -54,10 +56,11 @@ export interface ImportStats {
 /** listId: importierte Caches zusätzlich in diese eigene Liste legen */
 export async function saveImport(result: ParseResult, listId?: string): Promise<ImportStats> {
   const d = await db();
-  const tx = d.transaction(['caches', 'details', 'userdata'], 'readwrite');
+  const tx = d.transaction(['caches', 'details', 'userdata', 'fieldnotes'], 'readwrite');
   const caches = tx.objectStore('caches');
   const details = tx.objectStore('details');
   const userdata = tx.objectStore('userdata');
+  const fieldnotes = tx.objectStore('fieldnotes');
   const stats: ImportStats = { newCaches: 0, updatedCaches: 0, waypointsAttached: 0, waypointsOrphaned: 0 };
 
   // Details dieses Imports im Speicher halten, um Wegpunkte anzuhängen
@@ -66,6 +69,11 @@ export async function saveImport(result: ParseResult, listId?: string): Promise<
   for (const { summary, details: det } of result.caches) {
     const existing = await caches.get(summary.code);
     const oldDetails = await details.get(summary.code);
+    if (summary.found) {
+      // Der Fund steht jetzt in der Datei – Löschen der Field Note nimmt ihn nicht mehr zurück
+      const note = await fieldnotes.get(summary.code);
+      if (note && countsAsFind(note.type) && note.setFound !== false) await fieldnotes.put({ ...note, setFound: false });
+    }
     if (existing) {
       stats.updatedCaches++;
       // "Gefunden" nie durch einen späteren Import ohne Fund-Markierung verlieren
@@ -75,6 +83,7 @@ export async function saveImport(result: ParseResult, listId?: string): Promise<
     }
     // Vorhandene Wegpunkte behalten, falls diese Datei keine mitliefert
     if (oldDetails && det.waypoints.length === 0) det.waypoints = oldDetails.waypoints;
+    if (oldDetails) det.logs = mergeLogs(det.logs, oldDetails.logs);
     // Korrigierte Koordinaten des Nutzers bleiben erhalten
     let ud = await userdata.get(summary.code);
     if (ud?.corrected) {
@@ -152,20 +161,33 @@ export async function getAllFieldNotes(): Promise<FieldNote[]> {
   return (await db()).getAll('fieldnotes');
 }
 
-/** Speichert eine Field Note. Ein Fund markiert den Cache in der App als gefunden. */
+/** Speichert eine Field Note. Ein Fund markiert den Cache als gefunden, eine Änderung auf z. B. DNF nimmt das zurück. */
 export async function saveFieldNote(note: FieldNote): Promise<void> {
   const d = await db();
   const tx = d.transaction(['fieldnotes', 'caches'], 'readwrite');
-  await tx.objectStore('fieldnotes').put(note);
-  if (countsAsFind(note.type)) {
-    const c = await tx.objectStore('caches').get(note.code);
-    if (c && !c.found) await tx.objectStore('caches').put({ ...c, found: true });
-  }
+  const prev = await tx.objectStore('fieldnotes').get(note.code);
+  const c = await tx.objectStore('caches').get(note.code);
+  const r = foundAfter(c?.found ?? false, note.type, prev);
+  await tx.objectStore('fieldnotes').put({ ...note, setFound: r.setFound });
+  if (c && c.found !== r.found) await tx.objectStore('caches').put({ ...c, found: r.found });
   await tx.done;
 }
 
+/**
+ * Löscht eine Field Note. War sie noch nicht exportiert, wird auch der Fund
+ * zurückgenommen, den sie gesetzt hat. Exportierte sind schon auf dem Weg zu geocaching.com.
+ */
 export async function deleteFieldNote(code: string): Promise<void> {
-  await (await db()).delete('fieldnotes', code);
+  const d = await db();
+  const tx = d.transaction(['fieldnotes', 'caches'], 'readwrite');
+  const prev = await tx.objectStore('fieldnotes').get(code);
+  await tx.objectStore('fieldnotes').delete(code);
+  if (prev && !prev.exported) {
+    const c = await tx.objectStore('caches').get(code);
+    const r = foundAfter(c?.found ?? false, null, prev);
+    if (c && c.found !== r.found) await tx.objectStore('caches').put({ ...c, found: r.found });
+  }
+  await tx.done;
 }
 
 export async function markFieldNotesExported(codes: string[]): Promise<void> {
@@ -248,10 +270,20 @@ export async function deleteOwnWaypoint(code: string, wpCode: string): Promise<v
   await updateUserData(code, (u) => ({ ...u, ownWaypoints: u.ownWaypoints.filter((w) => w.code !== wpCode) }));
 }
 
+/** Trägt Koordinaten für einen Listing-Wegpunkt ein (null = wieder entfernen). */
+export async function setWaypointCoords(code: string, wpCode: string, coords: LatLonPair | null): Promise<void> {
+  await updateUserData(code, (u) => {
+    const waypointCoords = { ...u.waypointCoords };
+    if (coords) waypointCoords[wpCode] = coords;
+    else delete waypointCoords[wpCode];
+    return { ...u, waypointCoords };
+  });
+}
+
 /** Wegpunkte aus dem Listing plus eigene Wegpunkte */
 export async function getWaypoints(code: string): Promise<Waypoint[]> {
   const [det, u] = await Promise.all([getDetails(code), getUserData(code)]);
-  return [...(det?.waypoints ?? []), ...u.ownWaypoints];
+  return allWaypoints(det, u);
 }
 
 /* ---------- Datensicherung ---------- */

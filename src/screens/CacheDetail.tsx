@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { deleteOwnWaypoint, getDetails, getFieldNote, getLists, getSummary, getUserData, saveNote, saveOwnWaypoint, setCacheLists, setCorrectedCoords, setFound } from '../db';
+import { deleteOwnWaypoint, getDetails, getFieldNote, getLists, getSummary, getUserData, saveNote, saveOwnWaypoint, setCacheLists, setCorrectedCoords, setFound, setWaypointCoords } from '../db';
 import { attributeName } from '../attributes';
 import { CoordsEditor } from '../components/CoordsEditor';
 import { VariablesTab } from './VariablesTab';
@@ -8,6 +8,7 @@ import { FIELD_NOTE_TYPES, type FieldNote } from '../fieldnotes';
 import { bearing, cardinal, distance, formatDistance, formatRating, type LatLon } from '../geo';
 import { formatCoords, formatDate, rot13 } from '../format';
 import { sanitizeHtml } from '../sanitize';
+import { allWaypoints as mergeWaypoints } from '../waypoints';
 import { usePosition } from '../hooks/usePosition';
 import { Header } from '../components/Header';
 import { TypeIcon } from '../components/TypeIcon';
@@ -67,7 +68,7 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
   }
 
   const { summary: c, details: d, note, user } = data;
-  const allWaypoints: Waypoint[] = [...(d?.waypoints ?? []), ...user.ownWaypoints];
+  const allWaypoints = mergeWaypoints(d, user);
   const pos = position.status === 'ok' ? position.pos : null;
 
   const tabs: { id: Tab; label: string }[] = [
@@ -80,6 +81,8 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
 
   // Wischen nach links/rechts wechselt den Reiter – wie in c:geo
   const onTouchStart = (e: TouchEvent) => {
+    touch.current = null;
+    if (!swipeAllowed(e.currentTarget as HTMLElement, e.target as Element)) return;
     const t = e.touches[0];
     touch.current = { x: t.clientX, y: t.clientY };
   };
@@ -135,6 +138,18 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
       </div>
     </div>
   );
+}
+
+/**
+ * Wischen wechselt den Reiter nicht, solange ein Formular offen ist (sonst ginge die
+ * Eingabe verloren) und nicht in Feldern oder seitlich scrollbaren Tabellen.
+ */
+function swipeAllowed(body: HTMLElement, target: Element): boolean {
+  if (body.querySelector('[data-editing]') || target.closest('input, textarea, select')) return false;
+  for (let el: Element | null = target; el && el !== body; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return false;
+  }
+  return true;
 }
 
 function appleMapsUrl(lat: number, lon: number, name: string): string {
@@ -277,7 +292,7 @@ function CheckerLinks({ c, d, user }: { c: CacheSummary; d: CacheDetails | undef
     if (!d) return [];
     const final = c.corrected
       ? { lat: c.lat, lon: c.lon }
-      : user.ownWaypoints.find((w) => w.lat !== null && w.lon !== null && (w.calc || /final/i.test(w.name)));
+      : mergeWaypoints(d, user).find((w) => (w.own || w.userCoords) && w.lat !== null && w.lon !== null && (w.calc || /final/i.test(`${w.name} ${w.type}`)));
     const coord = final && final.lat !== null && final.lon !== null ? { lat: final.lat, lon: final.lon } : null;
     return findCheckers(`${d.shortDescription} ${d.longDescription}`, d.url, d.attributes, coord);
   }, [c, d, user]);
@@ -302,7 +317,7 @@ function NoteBox({ code, note, onChanged }: { code: string; note: string; onChan
       <h2>Persönliche Notiz</h2>
       {editing ? (
         <>
-          <textarea class="field" rows={5} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} placeholder="Lösungsweg, Zwischenergebnisse, Erinnerungen …" />
+          <textarea data-editing class="field" rows={5} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} placeholder="Lösungsweg, Zwischenergebnisse, Erinnerungen …" />
           <div class="detail-actions">
             <button class="secondary-btn" onClick={() => { setText(note); setEditing(false); }}>Abbrechen</button>
             <button
@@ -465,6 +480,7 @@ function WaypointsTab(props: {
   const [name, setName] = useState('');
   const [comment, setComment] = useState('');
   const editWp = editing && editing !== 'new' ? waypoints.find((w) => w.code === editing) : undefined;
+  const fromListing = !!editWp && !editWp.own;
 
   const startEdit = (w?: Waypoint) => {
     setEditing(w ? w.code : 'new');
@@ -476,11 +492,18 @@ function WaypointsTab(props: {
   if (editing) {
     return (
       <section class="section section-first">
-        <h2>{editing === 'new' ? 'Wegpunkt hinzufügen' : 'Wegpunkt bearbeiten'}</h2>
-        <label class="filter-section-title" for="wp-name">Name</label>
-        <input id="wp-name" class="field" value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
-        <label class="filter-section-title" for="wp-comment">Notiz</label>
-        <input id="wp-comment" class="field" value={comment} onInput={(e) => setComment((e.target as HTMLInputElement).value)} />
+        <h2>{editing === 'new' ? 'Wegpunkt hinzufügen' : fromListing ? editWp!.name : 'Wegpunkt bearbeiten'}</h2>
+        {fromListing ? (
+          // Name und Text stammen aus dem Listing, nur die Koordinaten fehlen
+          editWp!.comment && <p class="wp-comment">{editWp!.comment}</p>
+        ) : (
+          <>
+            <label class="filter-section-title" for="wp-name">Name</label>
+            <input id="wp-name" class="field" value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+            <label class="filter-section-title" for="wp-comment">Notiz</label>
+            <input id="wp-comment" class="field" value={comment} onInput={(e) => setComment((e.target as HTMLInputElement).value)} />
+          </>
+        )}
         <div class="filter-section-title">Koordinaten</div>
         <CoordsEditor
           initial={editWp && editWp.lat !== null && editWp.lon !== null ? { lat: editWp.lat, lon: editWp.lon } : null}
@@ -489,6 +512,12 @@ function WaypointsTab(props: {
           pos={pos}
           onCancel={() => setEditing(null)}
           onSave={async (coords) => {
+            if (fromListing) {
+              await setWaypointCoords(c.code, editWp!.code, coords);
+              setEditing(null);
+              onChanged();
+              return;
+            }
             await saveOwnWaypoint(c.code, {
               code: editWp?.code ?? `EIGEN${Date.now().toString(36).toUpperCase()}`,
               name: name.trim() || 'Eigener Wegpunkt',
@@ -534,8 +563,24 @@ function WaypointsTab(props: {
                   {w.own ? (w.calc ? 'Berechneter Wegpunkt' : 'Eigener Wegpunkt') : `${w.code} · ${w.type}`}
                   {has && pos ? ` · ${formatDistance(distance(pos, { lat: w.lat!, lon: w.lon! }))}` : ''}
                 </div>
-                <div class="wp-meta">{has ? formatCoords(w.lat!, w.lon!) : 'Keine Koordinaten'}</div>
+                <div class="wp-meta">{has ? `${formatCoords(w.lat!, w.lon!)}${w.userCoords ? ' (von dir)' : ''}` : 'Keine Koordinaten'}</div>
                 {w.comment && <div class="wp-comment">{w.comment}</div>}
+                {!w.own && (!has || w.userCoords) && (
+                  <div class="wp-own-actions">
+                    <button class="text-btn" onClick={() => startEdit(w)}>{has ? 'Koordinaten ändern' : 'Koordinaten eintragen'}</button>
+                    {has && (
+                      <button
+                        class="text-btn danger"
+                        onClick={async () => {
+                          await setWaypointCoords(c.code, w.code, null);
+                          onChanged();
+                        }}
+                      >
+                        Entfernen
+                      </button>
+                    )}
+                  </div>
+                )}
                 {w.own && (
                   <div class="wp-own-actions">
                     <button class="text-btn" onClick={() => startEdit(w)}>Bearbeiten</button>

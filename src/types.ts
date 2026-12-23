@@ -72,6 +72,8 @@ export interface Waypoint {
   comment: string;
   /** vom Nutzer selbst angelegt */
   own?: boolean;
+  /** Wegpunkt aus dem Listing, Koordinaten aber vom Nutzer eingetragen */
+  userCoords?: boolean;
   /** aus einer berechneten Koordinate erzeugt – wird bei geänderten Variablen neu berechnet */
   calc?: { defId: string; index: number };
 }
@@ -93,6 +95,8 @@ export interface UserData {
   /** Koordinaten laut Listing, um sie wiederherzustellen */
   original: LatLonPair | null;
   ownWaypoints: Waypoint[];
+  /** Eingetragene Koordinaten für Listing-Wegpunkte ohne Koordinaten: Wegpunkt-Code → Koordinate */
+  waypointCoords?: Record<string, LatLonPair>;
   /** IDs der eigenen Listen, in denen der Cache liegt */
   lists?: string[];
   /** Rätsel-Variablen: Name → Wert oder Formel */

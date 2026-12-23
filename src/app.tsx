@@ -11,6 +11,8 @@ import { ListsScreen } from './screens/ListsScreen';
 import { GotoScreen } from './screens/GotoScreen';
 import { Header } from './components/Header';
 import { hashFor, parseHash, type Route } from './routes';
+import { requestCompass } from './hooks/useHeading';
+import { updatePending } from './update';
 
 /*
  * Verlauf innerhalb der App mitschreiben. "Zurück" geht dadurch dorthin, wo man
@@ -27,6 +29,12 @@ function trackHash(hash: string) {
 
 function go(r: Route) {
   location.hash = hashFor(r);
+}
+
+/** Navigation öffnen und dabei (im Tipp, das verlangt iOS) den Kompass freigeben lassen */
+function goNav(r: Route) {
+  void requestCompass()?.catch(() => {});
+  go(r);
 }
 
 function back(fallback: Route) {
@@ -59,7 +67,11 @@ function LazyMap(props: MapProps) {
         MapScreenCache = m.MapScreen;
         setComp(() => m.MapScreen);
       })
-      .catch(() => setFailed(true));
+      .catch(() => {
+        // Nach einem Update gibt es die alte Kartendatei nicht mehr
+        if (updatePending()) location.reload();
+        else setFailed(true);
+      });
   }, []);
   if (Comp) return <Comp {...props} />;
   return (
@@ -93,12 +105,12 @@ export function App() {
           target={route.code ? { code: route.code, waypoint: route.waypoint } : undefined}
           onBack={() => back(route.code ? { name: 'cache', code: route.code } : { name: 'home' })}
           onDetails={(code) => go({ name: 'cache', code })}
-          onNavigate={(code, waypoint) => go({ name: 'nav', code, waypoint })}
+          onNavigate={(code, waypoint) => goNav({ name: 'nav', code, waypoint })}
           onImport={() => go({ name: 'import' })}
         />
       );
     case 'goto':
-      return <GotoScreen onBack={() => back({ name: 'home' })} onGo={(lat, lon) => go({ name: 'point', lat, lon })} />;
+      return <GotoScreen onBack={() => back({ name: 'home' })} onGo={(lat, lon) => goNav({ name: 'point', lat, lon })} />;
     case 'point':
       return <Navigate key={`${route.lat}/${route.lon}`} point={{ lat: route.lat, lon: route.lon }} onBack={() => back({ name: 'goto' })} />;
     case 'lists':
@@ -115,7 +127,7 @@ export function App() {
           key={route.code}
           code={route.code}
           onBack={() => back({ name: 'list' })}
-          onNavigate={(waypoint) => go({ name: 'nav', code: route.code, waypoint })}
+          onNavigate={(waypoint) => goNav({ name: 'nav', code: route.code, waypoint })}
           onLog={() => go({ name: 'log', code: route.code })}
           onShowMap={(waypoint) => go({ name: 'map', code: route.code, waypoint })}
         />

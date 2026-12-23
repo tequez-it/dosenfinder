@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { deleteFieldNote, getFieldNote, getSummary, saveFieldNote } from '../db';
 import { FIELD_NOTE_TYPES, fromLocalInput, toLocalInput, typesFor, type FieldNote, type FieldNoteType } from '../fieldnotes';
+import { clearDraft, loadDraft, saveDraft, type LogDraft } from '../logDraft';
 import { Header } from '../components/Header';
 import type { CacheSummary } from '../types';
 
@@ -19,19 +20,35 @@ export function LogScreen({ code, onDone }: Props) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** beim Öffnen wurde ein nicht gespeicherter Entwurf geladen */
+  const [restored, setRestored] = useState(false);
 
   useEffect(() => {
     Promise.all([getSummary(code), getFieldNote(code)]).then(([summary, existing]) => {
       setData({ summary, existing });
-      if (existing) {
-        setType(existing.type);
-        setDate(toLocalInput(existing.date));
-        setText(existing.text);
-      } else if (summary) {
-        setType(typesFor(summary.type)[0]);
-      }
+      const draft = loadDraft(code);
+      fill(draft ?? savedState(summary, existing));
+      setRestored(draft !== null);
     });
   }, [code]);
+
+  const savedState = (summary: CacheSummary | undefined, existing: FieldNote | undefined): LogDraft =>
+    existing
+      ? { type: existing.type, date: toLocalInput(existing.date), text: existing.text }
+      : { type: summary ? typesFor(summary.type)[0] : 'found', date: toLocalInput(new Date().toISOString()), text: '' };
+
+  const fill = (d: LogDraft) => {
+    setType(d.type);
+    setDate(d.date);
+    setText(d.text);
+  };
+
+  // Jede Eingabe sofort als Entwurf sichern, damit "Zurück" oder Neuladen nichts verliert
+  const edit = (change: Partial<LogDraft>) => {
+    const next = { type, date, text, ...change };
+    fill(next);
+    saveDraft(code, next);
+  };
 
   if (!data) return <div class="screen"><Header title="Loggen" onBack={onDone} /></div>;
 
@@ -48,11 +65,13 @@ export function LogScreen({ code, onDone }: Props) {
       exported: false,
       updatedAt: Date.now(),
     });
+    clearDraft(code);
     onDone();
   };
 
   const remove = async () => {
     await deleteFieldNote(code);
+    clearDraft(code);
     onDone();
   };
 
@@ -60,17 +79,32 @@ export function LogScreen({ code, onDone }: Props) {
     <div class="screen">
       <Header title={data.existing ? 'Field Note bearbeiten' : 'Loggen'} subtitle={data.summary?.name ?? code} onBack={onDone} />
       <div class="content">
+        {restored && (
+          <div class="draft-hint">
+            <span>Nicht gespeicherter Entwurf wiederhergestellt.</span>
+            <button
+              class="text-btn"
+              onClick={() => {
+                clearDraft(code);
+                fill(savedState(data.summary, data.existing));
+                setRestored(false);
+              }}
+            >
+              Verwerfen
+            </button>
+          </div>
+        )}
         <div class="filter-section-title">Logtyp</div>
         <div class="log-types">
           {options.map((t) => (
-            <button class={`log-type-btn ${type === t ? 'on' : ''}`} onClick={() => setType(t)} aria-pressed={type === t}>
+            <button class={`log-type-btn ${type === t ? 'on' : ''}`} onClick={() => edit({ type: t })} aria-pressed={type === t}>
               {FIELD_NOTE_TYPES[t].label}
             </button>
           ))}
         </div>
 
         <label class="filter-section-title" for="log-date">Datum und Uhrzeit</label>
-        <input id="log-date" class="field" type="datetime-local" value={date} onInput={(e) => setDate((e.target as HTMLInputElement).value)} />
+        <input id="log-date" class="field" type="datetime-local" value={date} onInput={(e) => edit({ date: (e.target as HTMLInputElement).value })} />
 
         <label class="filter-section-title" for="log-text">Text</label>
         <textarea
@@ -79,7 +113,7 @@ export function LogScreen({ code, onDone }: Props) {
           rows={6}
           value={text}
           placeholder="Was du später als Log schreiben willst – du kannst ihn auf geocaching.com noch ändern."
-          onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
+          onInput={(e) => edit({ text: (e.target as HTMLTextAreaElement).value })}
         />
 
         <button class="primary-btn" disabled={busy} onClick={save}>Speichern</button>

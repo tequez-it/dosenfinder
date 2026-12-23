@@ -39,7 +39,7 @@ export function CoordsEditor({ initial, base, baseLabel, pos, saveLabel = 'Speic
   const result = mode === 'input' ? parsed : projected;
 
   return (
-    <div class="coords-editor">
+    <div class="coords-editor" data-editing>
       <div class="segmented">
         <button class={mode === 'input' ? 'seg-on' : ''} onClick={() => setMode('input')}>Eingeben</button>
         <button class={mode === 'project' ? 'seg-on' : ''} onClick={() => setMode('project')}>Projektion</button>

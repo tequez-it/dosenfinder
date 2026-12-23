@@ -3,8 +3,13 @@ import DOMPurify from 'dompurify';
 /*
  * Cache-Beschreibungen sind HTML von fremden Cache-Ownern. Bevor sie angezeigt
  * werden, entfernt DOMPurify alles Ausführbare (Skripte, Event-Handler,
- * javascript:-Links, eingebettete Seiten, Formulare).
+ * javascript:-Links, eingebettete Seiten, Formulare). Außerdem darf eine
+ * Beschreibung nicht über ihren Kasten hinausragen und die App überdecken
+ * (z. B. mit einer gefälschten Anmeldeseite) – siehe auch .description in styles.css.
  */
+
+/** CSS, mit dem sich Inhalte über andere Teile der App legen ließen */
+const FORBIDDEN_CSS = ['position', 'z-index', 'inset', 'top', 'right', 'bottom', 'left', 'transform', 'translate', 'scale'];
 
 let hooked = false;
 
@@ -17,6 +22,10 @@ function ensureHook() {
       node.setAttribute('target', '_blank');
       node.setAttribute('rel', 'noopener noreferrer');
     }
+    const style = (node as HTMLElement).style;
+    if (node.hasAttribute('style') && style) {
+      for (const p of FORBIDDEN_CSS) style.removeProperty(p);
+    }
   });
 }
 
@@ -24,6 +33,7 @@ export function sanitizeHtml(html: string): string {
   ensureHook();
   return DOMPurify.sanitize(html, {
     FORBID_TAGS: ['style', 'iframe', 'frame', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'link', 'meta', 'base'],
-    FORBID_ATTR: ['srcset'],
+    // class: sonst könnten fremde Inhalte die Klassen der App benutzen (z. B. Vollbild-Ebenen)
+    FORBID_ATTR: ['srcset', 'class'],
   });
 }

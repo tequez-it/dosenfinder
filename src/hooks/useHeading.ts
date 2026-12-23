@@ -16,6 +16,32 @@ type IOSOrientationEvent = DeviceOrientationEvent & {
 };
 type PermissionFn = () => Promise<'granted' | 'denied'>;
 
+const permissionFn = (): PermissionFn | undefined =>
+  typeof DeviceOrientationEvent === 'undefined'
+    ? undefined
+    : (DeviceOrientationEvent as unknown as { requestPermission?: PermissionFn }).requestPermission?.bind(DeviceOrientationEvent);
+
+/** Freigabe gilt, bis die App neu gestartet wird – deshalb nur einmal fragen */
+let permission: Promise<'granted' | 'denied'> | null = null;
+
+/**
+ * iOS gibt den Kompass nur nach einem Tipp frei. Deshalb direkt beim Tippen auf
+ * "Navigieren" aufrufen. Hat iOS keinen Tipp erkannt, zählt der Versuch nicht –
+ * dann erscheint auf der Navigationsseite der Knopf "Kompass aktivieren".
+ */
+export function requestCompass(): Promise<'granted' | 'denied'> | null {
+  const fn = permissionFn();
+  if (!fn) return null;
+  if (!permission) {
+    const p = fn();
+    permission = p;
+    p.catch(() => {
+      permission = null;
+    });
+  }
+  return permission;
+}
+
 /** Glättung pro Messwert: klein genug gegen Zittern, groß genug, um nicht hinterherzuhinken */
 const SMOOTHING = 0.4;
 /** Änderungen darunter lösen kein neues Zeichnen aus */
@@ -31,12 +57,21 @@ function screenAngle(): number {
  * Messwerte kommen sehr oft (bis 60×/s); gezeichnet wird höchstens einmal pro Bildschirm-Frame.
  */
 export function useHeading(): { state: HeadingState; requestPermission: () => void } {
-  const needsPermission =
-    typeof DeviceOrientationEvent !== 'undefined' &&
-    typeof (DeviceOrientationEvent as unknown as { requestPermission?: PermissionFn }).requestPermission === 'function';
+  const needsPermission = permissionFn() !== undefined;
 
-  const [state, setState] = useState<HeadingState>(needsPermission ? { status: 'needs-permission' } : { status: 'pending' });
+  const [state, setState] = useState<HeadingState>(needsPermission && !permission ? { status: 'needs-permission' } : { status: 'pending' });
   const [listening, setListening] = useState(!needsPermission);
+
+  const waitFor = useCallback((p: Promise<'granted' | 'denied'> | null) => {
+    if (!p) return;
+    p.then((r) => {
+      setState({ status: r === 'granted' ? 'pending' : 'denied' });
+      if (r === 'granted') setListening(true);
+    }).catch(() => setState({ status: 'needs-permission' }));
+  }, []);
+
+  // Freigabe läuft schon (Tipp auf "Navigieren") oder liegt von vorhin vor
+  useEffect(() => waitFor(permission), []);
 
   useEffect(() => {
     if (!listening) return;
@@ -92,23 +127,7 @@ export function useHeading(): { state: HeadingState; requestPermission: () => vo
     };
   }, [listening]);
 
-  const requestPermission = useCallback(() => {
-    const fn = (DeviceOrientationEvent as unknown as { requestPermission?: PermissionFn }).requestPermission;
-    if (!fn) {
-      setListening(true);
-      return;
-    }
-    fn()
-      .then((r) => {
-        if (r === 'granted') {
-          setState({ status: 'pending' });
-          setListening(true);
-        } else {
-          setState({ status: 'denied' });
-        }
-      })
-      .catch(() => setState({ status: 'denied' }));
-  }, []);
+  const requestPermission = useCallback(() => waitFor(requestCompass()), []);
 
   return { state, requestPermission };
 }

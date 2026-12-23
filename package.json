@@ -1,7 +1,7 @@
 {
   "name": "dosenfinder",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.8.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.2",
     "fflate": "^0.8.3",
     "idb": "^8.0.4",
     "maplibre-gl": "^6.18.0",

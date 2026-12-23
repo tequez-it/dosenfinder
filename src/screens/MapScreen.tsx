@@ -74,6 +74,8 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
   const [selectedWp, setSelectedWp] = useState<string | null>(target?.waypoint ?? null);
   const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
   const [online, setOnline] = useState(navigator.onLine);
+  /** Karte läuft mit dem eigenen Standort mit, bis man sie verschiebt */
+  const [follow, setFollow] = useState(false);
   const position = usePosition();
   const pos = position.status === 'ok' ? position.pos : null;
   const listsState = useLists();
@@ -224,6 +226,12 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
       setMapReady(true);
     });
 
+    // Mit einem Finger verschoben: nicht mehr mitlaufen. Zoomen mit zwei Fingern ändert nichts.
+    map.on('dragstart', (e) => {
+      const ev = e.originalEvent as TouchEvent | MouseEvent | undefined;
+      if (ev && !('touches' in ev && ev.touches.length > 1)) setFollow(false);
+    });
+
     map.on('moveend', () => {
       const c = map.getCenter();
       setLastView({ lng: c.lng, lat: c.lat, zoom: map.getZoom() });
@@ -342,8 +350,16 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
   const centerOnMe = () => {
     const map = mapRef.current;
     if (!map || !pos) return;
+    setFollow(true);
     map.easeTo({ center: [pos.lon, pos.lat], zoom: Math.max(map.getZoom(), 15) });
   };
+
+  // Beim Gehen mitlaufen (nicht mitten im Zoomen dazwischenfunken)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !follow || !pos || map.isZooming()) return;
+    map.easeTo({ center: [pos.lon, pos.lat], duration: 500 });
+  }, [mapReady, follow, pos?.lat, pos?.lon]);
 
   const updateFilters = (f: Filters) => {
     setFilters(f);
@@ -402,7 +418,9 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
           </div>
         )}
 
-        <button class="map-locate" onClick={centerOnMe} disabled={!pos} aria-label="Auf meinen Standort zentrieren">
+        {/* Knopf sitzt über dem Cache-Fenster, damit er immer erreichbar ist */}
+        <div class="map-bottom">
+        <button class={`map-locate ${follow ? 'map-locate-on' : ''}`} aria-pressed={follow} onClick={centerOnMe} disabled={!pos} aria-label="Auf meinen Standort zentrieren">
           <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="4" fill="currentColor" />
             <path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
@@ -453,6 +471,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );
