@@ -22,3 +22,15 @@ export function onUpdateReady(): void {
 export function updatePending(): boolean {
   return pending;
 }
+
+/** Führt eine einmalige Umstellung nach einem Update aus. Schlägt sie fehl, folgt beim nächsten Start ein neuer Versuch. */
+export async function runOnce(key: string, job: () => Promise<unknown>): Promise<void> {
+  const k = `dosenfinder.einmal.${key}`;
+  try {
+    if (localStorage.getItem(k)) return;
+    await job();
+    localStorage.setItem(k, '1');
+  } catch {
+    /* beim nächsten Start erneut */
+  }
+}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { resolveVariables, FUNCTION_HELP, asString } from '../formula/formula';
-import { evaluateCalcCoord, type CalcCoordDef } from '../formula/calcCoords';
+import { evaluateCalcCoord, recalcWaypoints, type CalcCoordDef, type CalcPoint } from '../formula/calcCoords';
 import { savePuzzleData, setCorrectedCoords } from '../db';
 import { formatCoords } from '../format';
 import { distance, formatDistance, type LatLon } from '../geo';
@@ -23,19 +23,6 @@ function partFromCoord(value: number, isLat: boolean): string {
   return m ? (isLat ? m[1] : m[2]) : '';
 }
 
-/** Berechnete Wegpunkte an die aktuellen Variablen anpassen (wie c:geo) */
-function recalcWaypoints(own: Waypoint[], defs: CalcCoordDef[], variables: Record<string, string>): Waypoint[] {
-  const { lookup } = resolveVariables(variables);
-  return own.map((w) => {
-    if (!w.calc) return w;
-    const def = defs.find((d) => d.id === w.calc!.defId);
-    if (!def) return w;
-    const r = evaluateCalcCoord(def, lookup);
-    const p = r.points[w.calc.index];
-    return p ? { ...w, lat: p.lat, lon: p.lon } : { ...w, lat: null, lon: null };
-  });
-}
-
 /**
  * Reiter "Variablen" wie in c:geo: Rätsel-Variablen (Werte oder Formeln) und
  * berechnete Koordinaten, die sich aus den Variablen automatisch ergeben.
@@ -46,8 +33,8 @@ export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
   const [showHelp, setShowHelp] = useState(false);
   const [saved, setSaved] = useState('');
 
-  const { results, lookup } = useMemo(() => resolveVariables(vars), [vars]);
-  const calcResults = useMemo(() => defs.map((d) => evaluateCalcCoord(d, lookup)), [defs, lookup]);
+  const { results } = useMemo(() => resolveVariables(vars), [vars]);
+  const calcResults = useMemo(() => defs.map((d) => evaluateCalcCoord(d, vars)), [defs, vars]);
 
   // Variablen, die in Koordinaten gebraucht werden, aber noch keine Zeile haben
   const neededMissing = useMemo(() => {
@@ -114,11 +101,12 @@ export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
     setDefs(defs.filter((d) => d.id !== id));
   };
 
-  const saveAsWaypoint = async (def: CalcCoordDef, index: number, p: LatLon, count: number) => {
+  const saveAsWaypoint = async (def: CalcCoordDef, p: CalcPoint, count: number) => {
+    const { index } = p;
     const newCode = `EIGEN${Date.now().toString(36).toUpperCase()}${index}`;
     const wp: Waypoint = {
       code: newCode,
-      name: count > 1 ? `${def.name} (${index + 1})` : def.name,
+      name: count > 1 ? `${def.name} (${p.label || index + 1})` : def.name,
       type: 'Berechnete Koordinate',
       lat: p.lat,
       lon: p.lon,
@@ -167,7 +155,7 @@ export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
                 aria-label={`Variable ${name}`}
               />
               <span class={`var-result ${r?.error ? 'status-error' : ''}`}>
-                {r?.error ? '⚠' : r?.value !== undefined && asString(r.value) !== (vars[name] ?? '').trim() ? `= ${asString(r.value)}` : ''}
+                {r?.error ? '⚠' : r?.combinations ? `${r.combinations} Werte` : r?.value !== undefined && asString(r.value) !== (vars[name] ?? '').trim() ? `= ${asString(r.value)}` : ''}
               </span>
               {!isNeeded && (
                 <button class="icon-btn var-del" onClick={() => removeVar(name)} aria-label={`Variable ${name} löschen`}>
@@ -205,19 +193,26 @@ export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
             </div>
             {r.error && <p class="status-error coords-msg">{r.error}</p>}
             {r.missing.length > 0 && <p class="muted coords-msg">Es fehlen noch: {r.missing.join(', ')}</p>}
-            {r.points.map((p, idx) => (
-              <div class="calc-result">
+            {r.points.some((p) => p.padded) && (
+              <p class="muted coords-msg">Dezimalen hatten weniger als drei Stellen – vorne wurden Nullen ergänzt.</p>
+            )}
+            {r.skipped > 0 && (
+              <p class="muted coords-msg">{r.skipped === 1 ? '1 Kombination ergibt' : `${r.skipped} Kombinationen ergeben`} keine gültige Koordinate.</p>
+            )}
+            {r.points.map((p) => (
+              <div class="calc-result" key={p.index}>
                 <div>
+                  {p.label && <span class="muted">{p.label}: </span>}
                   <b>{formatCoords(p.lat, p.lon)}</b>
                   {pos && <span class="muted"> · {formatDistance(distance(pos, p))}</span>}
                 </div>
                 <div class="calc-actions">
-                  <button class="text-btn" onClick={() => saveAsWaypoint(d, idx, p, r.points.length)}>Als Wegpunkt</button>
+                  <button class="text-btn" onClick={() => saveAsWaypoint(d, p, r.points.length)}>Als Wegpunkt</button>
                   {r.points.length === 1 && <button class="text-btn" onClick={() => saveAsCacheCoords(p)}>Als Cache-Koordinaten</button>}
-                  {user.ownWaypoints.some((w) => w.calc?.defId === d.id && w.calc.index === idx) && (
+                  {user.ownWaypoints.some((w) => w.calc?.defId === d.id && w.calc.index === p.index) && (
                     <button
                       class="text-btn"
-                      onClick={() => onNavigate(user.ownWaypoints.find((w) => w.calc?.defId === d.id && w.calc.index === idx)!.code)}
+                      onClick={() => onNavigate(user.ownWaypoints.find((w) => w.calc?.defId === d.id && w.calc.index === p.index)!.code)}
                     >
                       Navigieren
                     </button>
@@ -241,6 +236,7 @@ export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
             Rechnen mit + − * / % ^ ! und Klammern. Variablen sind einzelne Buchstaben; direkt hintereinander werden sie
             aneinandergehängt: mit A=1, B=2 ist <code>AB</code> = 12 und <code>5A(B+1)</code> = 513. Texte in
             Anführungszeichen: <code>'Dose'</code>. Variablen dürfen selbst Formeln sein, z. B. C = <code>A+B</code>.
+            Die Dezimalen einer Koordinate sind immer drei Stellen: ergibt <code>59.(A*B)</code> nur 8, wird daraus 59.008.
           </p>
           <table>
             <tbody>

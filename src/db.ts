@@ -3,6 +3,7 @@ import type { CacheDetails, CacheListInfo, CacheSummary, LatLonPair, ParseResult
 import { countsAsFind, foundAfter, type FieldNote } from './fieldnotes';
 import { mergeLogs } from './gpx/merge';
 import { allWaypoints } from './waypoints';
+import { recalcWaypoints } from './formula/calcCoords';
 
 /*
  * Lokale Datenbank im Browser (IndexedDB). Alles bleibt auf dem Gerät.
@@ -422,4 +423,25 @@ export async function savePuzzleData(
   updateWaypoints: (stored: Waypoint[]) => Waypoint[],
 ): Promise<UserData> {
   return updateUserData(code, (u) => ({ ...u, ...data, ownWaypoints: updateWaypoints(u.ownWaypoints) }));
+}
+
+/**
+ * Einmalig nach dem Update auf 0.8.2: Berechnete Wegpunkte neu ausrechnen, weil
+ * fehlende Nullen in den Dezimalen vorher falsch ergänzt wurden (59.8 statt 59.008).
+ * Lässt sich eine Formel gerade nicht ausrechnen, bleibt der Wegpunkt unverändert.
+ */
+export async function recalcStoredWaypoints(): Promise<number> {
+  const d = await db();
+  const tx = d.transaction('userdata', 'readwrite');
+  let changed = 0;
+  for (const u of await tx.store.getAll()) {
+    if (!u.calcCoords?.length || !u.ownWaypoints.some((w) => w.calc)) continue;
+    const next = recalcWaypoints(u.ownWaypoints, u.calcCoords, u.variables ?? {}, true);
+    const diff = next.filter((w, i) => w.lat !== u.ownWaypoints[i].lat || w.lon !== u.ownWaypoints[i].lon).length;
+    if (diff === 0) continue;
+    changed += diff;
+    await tx.store.put({ ...u, ownWaypoints: next });
+  }
+  await tx.done;
+  return changed;
 }
