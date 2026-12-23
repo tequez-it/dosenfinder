@@ -73,7 +73,7 @@ export function ImportScreen({ onBack, onShowList }: Props) {
         </p>
 
         <div class="import-list">
-          <label class="filter-section-title" for="import-list">Zusätzlich in Liste</label>
+          <label class="form-title" for="import-list">Zusätzlich in Liste</label>
           <select id="import-list" value={targetList} onChange={(e) => setTargetList((e.target as HTMLSelectElement).value)}>
             <option value="">Keine Liste</option>
             {lists.map((l) => (

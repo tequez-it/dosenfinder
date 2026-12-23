@@ -45,7 +45,7 @@ describe('sanitizeHtml', () => {
     );
     expect(out).not.toMatch(/script|onclick|onerror|javascript:|iframe/i);
     expect(out).toContain('<p>Hallo</p>');
-    expect(out).toContain('<img src="x.png">');
+    expect(out).toContain('<img src="x.png" loading="lazy">');
   });
   it('öffnet Links in neuem Tab', () => {
     expect(sanitizeHtml('<a href="https://example.invalid">x</a>')).toContain('rel="noopener noreferrer"');

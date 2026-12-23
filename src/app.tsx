@@ -11,6 +11,7 @@ import { ListsScreen } from './screens/ListsScreen';
 import { GotoScreen } from './screens/GotoScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { BackupScreen } from './screens/BackupScreen';
+import { SettingsScreen } from './screens/SettingsScreen';
 import { Header } from './components/Header';
 import { NavBar } from './components/NavBar';
 import { hashFor, parseHash, type Route } from './routes';
@@ -65,6 +66,7 @@ type MapProps = {
   onNavigate: (code: string, waypoint?: string) => void;
   onLog: (code: string) => void;
   onImport: () => void;
+  onList: (bounds: string) => void;
 };
 let MapScreenCache: ComponentType<MapProps> | null = null;
 
@@ -126,7 +128,7 @@ function navFor(r: Route): Route['name'] | '' | null {
     case 'map':
       return r.code ? null : 'map';
     case 'results':
-      return 'search';
+      return r.kind === 'karte' ? 'map' : 'search';
     case 'fieldnotes':
       return '';
     default:
@@ -150,7 +152,7 @@ function Screen({ route }: { route: Route }) {
         <CacheList
           key={`${route.kind}/${route.q}`}
           mode={{ kind: 'results', result: route.kind, q: route.q }}
-          onBack={() => back({ name: 'search' })}
+          onBack={() => back({ name: route.kind === 'karte' ? 'map' : 'search' })}
           {...list}
         />
       );
@@ -158,6 +160,8 @@ function Screen({ route }: { route: Route }) {
       return <SearchScreen go={go} />;
     case 'backup':
       return <BackupScreen onBack={() => back({ name: 'home' })} />;
+    case 'settings':
+      return <SettingsScreen onBack={() => back({ name: 'home' })} />;
     case 'map':
       return (
         <LazyMap
@@ -168,6 +172,7 @@ function Screen({ route }: { route: Route }) {
           onNavigate={(code, waypoint) => goNav({ name: 'nav', code, waypoint })}
           onLog={(code) => go({ name: 'log', code })}
           onImport={() => go({ name: 'import' })}
+          onList={(bounds) => go({ name: 'results', kind: 'karte', q: bounds })}
         />
       );
     case 'goto':

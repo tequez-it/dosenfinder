@@ -12,7 +12,7 @@ export const SORT_LABELS: Record<SortKey, string> = {
 
 const SIZE_ORDER = ['nano', 'micro', 'small', 'regular', 'large', 'very large', 'other', 'virtual', 'not chosen'];
 
-function sizeRank(container: string): number {
+export function sizeRank(container: string): number {
   const i = SIZE_ORDER.indexOf(container.trim().toLowerCase());
   return i === -1 ? SIZE_ORDER.length : i;
 }
@@ -22,28 +22,39 @@ export function normalize(s: string): string {
   return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 }
 
+/** Suchtext je Cache nur einmal aufbereiten – bei tausenden Caches spürbar schneller */
+const searchTexts = new WeakMap<CacheSummary, string>();
+
 export function matchesSearch(c: CacheSummary, query: string): boolean {
   const q = normalize(query.trim());
   if (!q) return true;
-  return normalize(c.name).includes(q) || normalize(c.code).includes(q) || normalize(c.owner).includes(q);
+  let t = searchTexts.get(c);
+  if (t === undefined) {
+    t = normalize(`${c.name}\n${c.code}\n${c.owner}`);
+    searchTexts.set(c, t);
+  }
+  return t.includes(q);
 }
+
+const collator = new Intl.Collator('de');
 
 /** Vergleichsfunktion; dist ist die Entfernung in Metern (oder null ohne GPS). */
 export function compareBy(key: SortKey) {
-  return (a: { cache: CacheSummary; dist: number | null }, b: { cache: CacheSummary; dist: number | null }): number => {
-    const byName = a.cache.name.localeCompare(b.cache.name, 'de');
+  type Row = { cache: CacheSummary; dist: number | null };
+  const byName = (a: Row, b: Row) => collator.compare(a.cache.name, b.cache.name);
+  return (a: Row, b: Row): number => {
     switch (key) {
       case 'distance':
-        if (a.dist === null || b.dist === null) return byName;
+        if (a.dist === null || b.dist === null) return byName(a, b);
         return a.dist - b.dist;
       case 'difficulty':
-        return (a.cache.difficulty ?? 99) - (b.cache.difficulty ?? 99) || byName;
+        return (a.cache.difficulty ?? 99) - (b.cache.difficulty ?? 99) || byName(a, b);
       case 'terrain':
-        return (a.cache.terrain ?? 99) - (b.cache.terrain ?? 99) || byName;
+        return (a.cache.terrain ?? 99) - (b.cache.terrain ?? 99) || byName(a, b);
       case 'size':
-        return sizeRank(a.cache.container) - sizeRank(b.cache.container) || byName;
+        return sizeRank(a.cache.container) - sizeRank(b.cache.container) || byName(a, b);
       default:
-        return byName;
+        return byName(a, b);
     }
   };
 }

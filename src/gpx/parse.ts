@@ -1,3 +1,4 @@
+import { attributeKeys } from '../types';
 import type {
   CacheAttribute,
   CacheLog,
@@ -116,10 +117,17 @@ function parseCache(wpt: Element, cacheEl: Element, importedAt: number): ParsedC
     }
   }
 
+  // Korrigierte Koordinaten im GSAK-Format, wie c:geo sie schreibt
+  const ext = child(wpt, 'wptExtension') ?? child(child(wpt, 'extensions'), 'wptExtension');
+  const oLat = num(text(ext, 'LatBeforeCorrect'));
+  const oLon = num(text(ext, 'LonBeforeCorrect'));
+  const original = oLat !== null && oLon !== null ? { lat: oLat, lon: oLon } : undefined;
+
   const shortDesc = child(cacheEl, 'short_description');
   const longDesc = child(cacheEl, 'long_description');
 
   return {
+    original,
     summary: {
       code,
       name: text(cacheEl, 'name') || text(wpt, 'urlname') || code,
@@ -135,6 +143,7 @@ function parseCache(wpt: Element, cacheEl: Element, importedAt: number): ParsedC
       available: cacheEl.hasAttribute('available') ? isTrue(cacheEl.getAttribute('available')) : true,
       archived: isTrue(cacheEl.getAttribute('archived')),
       importedAt,
+      attrs: attributeKeys(attributes),
     },
     details: {
       code,

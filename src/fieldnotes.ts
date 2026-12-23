@@ -22,6 +22,8 @@ export interface FieldNote {
   /** schon in einer exportierten Datei enthalten */
   exported: boolean;
   updatedAt: number;
+  /** erstes Speichern – spätere Korrekturen ändern die Fundnummer nicht (seit 0.10) */
+  createdAt?: number;
   /** Diese Note hat den Cache als gefunden markiert (fehlt bei Notes aus Version 0.8.0 und älter) */
   setFound?: boolean;
 }

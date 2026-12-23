@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { addToList, createList, deleteCaches, getAllFieldNotes, getAllSummaries, getDetails, getSummary, getUserData, removeFromList } from '../db';
+import { addToList, createList, deleteCaches, getDetails, getSummary, getUserData, removeFromList } from '../db';
 import { buildGpx } from '../gpx/export';
 import { shareOrDownload } from '../share';
 import { listingWaypoints } from '../waypoints';
+import { findImages, saveImages } from '../images';
+import { useCacheData } from '../hooks/useCacheData';
 import { useLists } from '../hooks/useLists';
 import { bearing, distance, type LatLon } from '../geo';
 import { formatCoordsDot, parseCoords } from '../format';
@@ -11,14 +13,13 @@ import { usePosition } from '../hooks/usePosition';
 import { Header, IconButton } from '../components/Header';
 import { MenuButton } from '../components/Menu';
 import { ChoiceDialog, Confirm } from '../components/Dialog';
-import { FilterPanel } from '../components/FilterPanel';
+import { FilterSheet } from '../components/FilterSheet';
 import { CacheRow, CACHE_ROW_HEIGHT } from '../components/CacheRow';
 import { VirtualRows } from '../components/VirtualRows';
 import { HeadingVar } from '../components/HeadingVar';
 import { Icon } from '../icons/Icon';
 import { markFor } from '../marks';
-import type { FieldNote } from '../fieldnotes';
-import type { CacheSummary, CacheType } from '../types';
+import type { CacheSummary } from '../types';
 import { hashFor, type ResultKind } from '../routes';
 import { compareBy, loadSort, matchesSearch, normalize, saveSort, SORT_LABELS, type SortKey } from '../sort';
 
@@ -50,8 +51,7 @@ const plural = (n: number) => `${n.toLocaleString('de-DE')} ${n === 1 ? 'Cache' 
 
 export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props) {
   const key = mode.kind === 'results' ? `${mode.result}/${mode.q}` : mode.kind;
-  const [caches, setCaches] = useState<CacheSummary[] | null>(null);
-  const [notes, setNotes] = useState<Map<string, FieldNote>>(new Map());
+  const { caches, notes, users, reload } = useCacheData();
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [showFilters, setShowFilters] = useState(() => {
     const open = openFilterOnce;
@@ -67,15 +67,6 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
   const listsState = useLists();
   const main = useRef<HTMLElement>(null);
 
-  const reload = async () => {
-    const [c, n] = await Promise.all([getAllSummaries(), getAllFieldNotes()]);
-    setNotes(new Map(n.map((x) => [x.code, x])));
-    setCaches(c);
-  };
-  useEffect(() => {
-    reload().catch(() => setCaches([]));
-  }, []);
-
   useEffect(() => {
     const y = savedScroll.get(key) ?? 0;
     if (caches && y > 0) requestAnimationFrame(() => window.scrollTo(0, y));
@@ -89,8 +80,6 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
     setFilters(f);
     saveFilters(f);
   };
-
-  const availableTypes = useMemo(() => [...new Set<CacheType>((caches ?? []).map((c) => c.type))].sort(), [caches]);
 
   const pos = position.status === 'ok' ? position.pos : null;
   // Mittelpunkt einer Umkreis-Suche: ein Cache oder eine Koordinate
@@ -108,13 +97,20 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
     if (mode.kind === 'near') return caches;
     if (mode.kind === 'list') return caches.filter((c) => listsState.inActive(c.code));
     if (mode.result === 'stichwort') return caches.filter((c) => matchesSearch(c, mode.q));
+    if (mode.result === 'karte') {
+      const [w, s, e, n] = mode.q.split(',').map(Number);
+      return caches.filter((c) => listsState.inActive(c.code) && c.lat >= s && c.lat <= n && c.lon >= w && c.lon <= e);
+    }
     if (mode.result === 'besitzer') return caches.filter((c) => normalize(c.owner).includes(normalize(mode.q)));
     return caches.filter((c) => c.code !== mode.q);
   }, [caches, key, listsState.active, listsState.memberships]);
 
+  const ownKey = pos ? `${pos.lat.toFixed(4)},${pos.lon.toFixed(4)}` : '';
+  const ctx = useMemo(() => ({ pos, notes, users }), [ownKey, notes, users]);
+
   const rows = useMemo(() => {
     const list = inScope
-      .filter((c) => matches(c, filters))
+      .filter((c) => matches(c, filters, ctx))
       .map((cache) => ({
         cache,
         dist: from ? distance(from, cache) : null,
@@ -122,9 +118,10 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
         mark: markFor(cache, notes.get(cache.code)),
       }));
     return list.sort(compareBy(sort));
-  }, [inScope, filters, posKey, sort, notes]);
+  }, [inScope, filters, posKey, sort, ctx]);
 
   const total = caches?.length ?? 0;
+  const listName = (id: string) => listsState.lists.find((l) => l.id === id)?.name ?? 'Gelöschte Liste';
   const codes = selected ? rows.map((r) => r.cache.code).filter((c) => selected.has(c)) : rows.map((r) => r.cache.code);
   const activeList = mode.kind === 'list' ? listsState.lists.find((l) => l.id === listsState.active) : undefined;
   const count = rows.length === inScope.length ? plural(rows.length) : `${rows.length} von ${plural(inScope.length)}`;
@@ -142,7 +139,7 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
       const items = [];
       for (const code of codes) {
         const [summary, details, user] = await Promise.all([getSummary(code), getDetails(code), getUserData(code)]);
-        if (summary) items.push({ summary, details: details && { ...details, waypoints: listingWaypoints(details, user) }, ownWaypoints: user.ownWaypoints });
+        if (summary) items.push({ summary, details: details && { ...details, waypoints: listingWaypoints(details, user) }, ownWaypoints: user.ownWaypoints, original: user.original });
       }
       const date = new Date().toISOString().slice(0, 10);
       await shareOrDownload(buildGpx(items), `dosenfinder-${date}.gpx`, 'application/gpx+xml');
@@ -151,11 +148,25 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
     }
   };
 
+  /** Bilder aus den Beschreibungen für unterwegs laden */
+  const storeImages = async () => {
+    setBusy('Suche Bilder …');
+    const urls = new Set<string>();
+    for (const code of codes) for (const i of findImages(await getDetails(code))) urls.add(i.url);
+    if (urls.size === 0) {
+      setBusy('In den Beschreibungen sind keine Bilder.');
+      return;
+    }
+    const ok = await saveImages([...urls], (n) => setBusy(`Lade Bilder … ${n} von ${urls.size}`));
+    setBusy(ok === urls.size ? `${ok} ${ok === 1 ? 'Bild' : 'Bilder'} gespeichert.` : `${ok} von ${urls.size} Bildern gespeichert. Der Rest war nicht erreichbar.`);
+  };
+
   const title =
     mode.kind === 'near' ? 'In der Nähe'
       : mode.kind === 'list' ? <ListTitle state={listsState} total={total} />
       : mode.result === 'stichwort' ? `„${mode.q}“`
       : mode.result === 'besitzer' ? mode.q
+      : mode.result === 'karte' ? 'Kartenausschnitt'
       : 'Im Umkreis';
   const subtitle =
     caches === null ? 'Lade …'
@@ -179,7 +190,7 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
             {selected && <IconButton icon="close" label="Auswahlmodus beenden" onClick={() => setSelected(null)} />}
             {!selected && mode.kind !== 'results' && total > 0 && <IconButton icon="map" label="Zeige auf Karte" onClick={onMap} />}
             {!selected && total > 0 && (
-              <IconButton icon="filter" label="Filter" active={!isDefault(filters)} onClick={() => setShowFilters(!showFilters)} />
+              <IconButton icon="filter" label="Filter" active={!isDefault(filters)} onClick={() => setShowFilters(true)} />
             )}
             <MenuButton
               items={[
@@ -196,6 +207,7 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
                   items: [
                     !!activeList && { icon: 'move', label: `${which} in andere Liste verschieben`, onClick: () => setDialog('move') },
                     { icon: 'copy', label: `${which} in andere Liste kopieren`, onClick: () => setDialog('copy') },
+                    { icon: 'image', label: selected ? `Bilder der Ausgewählten (${codes.length}) speichern` : 'Alle Bilder offline speichern', onClick: () => void storeImages() },
                     !!activeList && { icon: 'close', label: `${which} aus Liste entfernen`, onClick: () => setDialog('remove') },
                     { icon: 'trash', label: `${which} vom Gerät löschen`, danger: true, onClick: () => setDialog('delete') },
                   ],
@@ -219,9 +231,9 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
       {total > 0 && (
         <div class="filter-bar">
           {!isDefault(filters) && (
-            <button class="filter-bar-filter" onClick={() => setShowFilters(!showFilters)}>
+            <button class="filter-bar-filter" onClick={() => setShowFilters(true)}>
               <Icon name="filter" size={18} />
-              <span>{filterText(filters)}</span>
+              <span>{filterText(filters, listName)}</span>
             </button>
           )}
           <button class="filter-bar-sort" onClick={() => setDialog('sort')} aria-label={`Sortierung: ${SORT_LABELS[sort]}`}>
@@ -231,7 +243,9 @@ export function CacheList({ mode, onBack, onImport, onMap, onFieldNotes }: Props
         </div>
       )}
 
-      {showFilters && <FilterPanel filters={filters} availableTypes={availableTypes} onChange={updateFilters} />}
+      {showFilters && (
+        <FilterSheet filters={filters} caches={inScope} ctx={ctx} lists={listsState.lists} onChange={updateFilters} onClose={() => setShowFilters(false)} />
+      )}
       {!center && <PositionHint state={position.status} />}
       {busy && <div class="position-hint">{busy}</div>}
 

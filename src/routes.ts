@@ -1,5 +1,5 @@
-export type ResultKind = 'stichwort' | 'besitzer' | 'umkreis' | 'koordinate';
-const RESULT_KINDS: string[] = ['stichwort', 'besitzer', 'umkreis', 'koordinate'];
+export type ResultKind = 'stichwort' | 'besitzer' | 'umkreis' | 'koordinate' | 'karte';
+const RESULT_KINDS: string[] = ['stichwort', 'besitzer', 'umkreis', 'koordinate', 'karte'];
 
 export type Route =
   | { name: 'home' }
@@ -10,9 +10,10 @@ export type Route =
   | { name: 'search' }
   /** alle gespeicherten Caches nach Entfernung, unabhängig von der gewählten Liste */
   | { name: 'near' }
-  /** Suchergebnis: Stichwort, Besitzer, Umkreis um einen Cache oder um eine Koordinate ("lat,lon") */
+  /** Suchergebnis: Stichwort, Besitzer, Umkreis um einen Cache oder um eine Koordinate ("lat,lon"), Kartenausschnitt ("west,süd,ost,nord") */
   | { name: 'results'; kind: ResultKind; q: string }
   | { name: 'backup' }
+  | { name: 'settings' }
   | { name: 'lists' }
   /** "Gehe zu": beliebige Koordinate eingeben */
   | { name: 'goto' }
@@ -42,6 +43,8 @@ export function parseHash(hash: string): Route {
       return { name: 'near' };
     case 'sichern':
       return { name: 'backup' };
+    case 'einstellungen':
+      return { name: 'settings' };
     case 'treffer':
       return RESULT_KINDS.includes(parts[1]) && parts[2]
         ? { name: 'results', kind: parts[1] as ResultKind, q: parts[2] }
@@ -86,6 +89,8 @@ export function hashFor(r: Route): string {
       return '#/naehe';
     case 'backup':
       return '#/sichern';
+    case 'settings':
+      return '#/einstellungen';
     case 'results':
       return `#/treffer/${r.kind}/${encodeURIComponent(r.q)}`;
     case 'lists':

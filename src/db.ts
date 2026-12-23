@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { CacheDetails, CacheListInfo, CacheSummary, LatLonPair, ParseResult, UserData, Waypoint } from './types';
+import { attributeKeys, type CacheDetails, type CacheListInfo, type CacheSummary, type LatLonPair, type ParseResult, type UserData, type Waypoint } from './types';
 import { countsAsFind, foundAfter, type FieldNote } from './fieldnotes';
+import { keepFindCount } from './logTemplates';
 import { mergeLogs } from './gpx/merge';
 import { allWaypoints } from './waypoints';
 import { recalcWaypoints } from './formula/calcCoords';
@@ -67,7 +68,7 @@ export async function saveImport(result: ParseResult, listId?: string): Promise<
   // Details dieses Imports im Speicher halten, um Wegpunkte anzuhängen
   const touched = new Map<string, CacheDetails>();
 
-  for (const { summary, details: det } of result.caches) {
+  for (const { summary, details: det, original } of result.caches) {
     const existing = await caches.get(summary.code);
     const oldDetails = await details.get(summary.code);
     if (summary.found) {
@@ -88,8 +89,13 @@ export async function saveImport(result: ParseResult, listId?: string): Promise<
     if (oldDetails) det.logs = mergeLogs(det.logs, oldDetails.logs);
     // Korrigierte Koordinaten des Nutzers bleiben erhalten
     let ud = await userdata.get(summary.code);
-    if (ud?.corrected) {
-      ud = { ...ud, original: { lat: summary.lat, lon: summary.lon } };
+    if (original && !ud?.corrected) {
+      // Die Datei enthält selbst korrigierte Koordinaten
+      ud = { ...(ud ?? emptyUserData(summary.code)), corrected: { lat: summary.lat, lon: summary.lon }, original };
+      await userdata.put(ud);
+      summary.corrected = true;
+    } else if (ud?.corrected) {
+      ud = { ...ud, original: original ?? { lat: summary.lat, lon: summary.lon } };
       await userdata.put(ud);
       summary.lat = ud.corrected!.lat;
       summary.lon = ud.corrected!.lon;
@@ -175,7 +181,7 @@ export async function saveFieldNote(note: FieldNote): Promise<void> {
   const prev = await tx.objectStore('fieldnotes').get(note.code);
   const c = await tx.objectStore('caches').get(note.code);
   const r = foundAfter(c?.found ?? false, note.type, prev);
-  await tx.objectStore('fieldnotes').put({ ...note, setFound: r.setFound });
+  await tx.objectStore('fieldnotes').put({ ...note, setFound: r.setFound, createdAt: prev ? (prev.createdAt ?? prev.updatedAt) : note.updatedAt });
   if (c && c.found !== r.found) await tx.objectStore('caches').put({ ...c, found: r.found });
   await tx.done;
 }
@@ -211,13 +217,16 @@ export async function deleteExportedFieldNotes(): Promise<number> {
   const d = await db();
   const tx = d.transaction('fieldnotes', 'readwrite');
   let count = 0;
+  const deleted: FieldNote[] = [];
   for (const n of await tx.store.getAll()) {
     if (n.exported) {
       await tx.store.delete(n.code);
+      deleted.push(n);
       count++;
     }
   }
   await tx.done;
+  keepFindCount(deleted);
   return count;
 }
 
@@ -225,6 +234,11 @@ export async function deleteExportedFieldNotes(): Promise<number> {
 
 function emptyUserData(code: string): UserData {
   return { code, note: '', corrected: null, original: null, ownWaypoints: [], lists: [] };
+}
+
+/** Notizen, Listen und Korrekturen aller Caches, z. B. für den Filter */
+export async function getAllUserData(): Promise<UserData[]> {
+  return (await db()).getAll('userdata');
 }
 
 export async function getUserData(code: string): Promise<UserData> {
@@ -304,7 +318,12 @@ export interface Backup {
   fieldnotes: FieldNote[];
   userdata: UserData[];
   lists?: CacheListInfo[];
+  /** Einstellungen, Vorlagen und gespeicherte Filter (seit 0.10) */
+  settings?: Record<string, string>;
 }
+
+/** Einstellungen, die zur Sicherung gehören */
+const SETTING_KEYS = ['dosenfinder.loggen', 'dosenfinder.filterliste'];
 
 export async function createBackup(): Promise<Backup> {
   const d = await db();
@@ -315,7 +334,12 @@ export async function createBackup(): Promise<Backup> {
     d.getAll('userdata'),
     d.getAll('lists'),
   ]);
-  return { app: 'dosenfinder', version: 1, exportedAt: new Date().toISOString(), caches, details, fieldnotes, userdata, lists };
+  const settings: Record<string, string> = {};
+  for (const k of SETTING_KEYS) {
+    const v = localStorage.getItem(k);
+    if (v !== null) settings[k] = v;
+  }
+  return { app: 'dosenfinder', version: 1, exportedAt: new Date().toISOString(), caches, details, fieldnotes, userdata, lists, settings };
 }
 
 export class BackupError extends Error {}
@@ -328,12 +352,18 @@ export async function restoreBackup(b: unknown): Promise<{ caches: number; field
   }
   const d = await db();
   const tx = d.transaction(['caches', 'details', 'fieldnotes', 'userdata', 'lists'], 'readwrite');
-  for (const c of data.caches) await tx.objectStore('caches').put(c);
+  // Sicherungen vor 0.10 kennen die Kurzform der Attribute noch nicht
+  const attrs = new Map((data.details ?? []).map((x) => [x.code, attributeKeys(x.attributes ?? [])]));
+  for (const c of data.caches) await tx.objectStore('caches').put({ ...c, attrs: c.attrs ?? attrs.get(c.code) });
   for (const x of data.lists ?? []) await tx.objectStore('lists').put(x);
   for (const x of data.details ?? []) await tx.objectStore('details').put(x);
   for (const x of data.fieldnotes ?? []) await tx.objectStore('fieldnotes').put(x);
   for (const x of data.userdata ?? []) await tx.objectStore('userdata').put(x);
   await tx.done;
+  for (const k of SETTING_KEYS) {
+    const v = data.settings?.[k];
+    if (typeof v === 'string') localStorage.setItem(k, v);
+  }
   return { caches: data.caches.length, fieldnotes: data.fieldnotes?.length ?? 0, userdata: data.userdata?.length ?? 0 };
 }
 
@@ -452,4 +482,23 @@ export async function recalcStoredWaypoints(): Promise<number> {
   }
   await tx.done;
   return changed;
+}
+
+/**
+ * Einmalig nach dem Update auf 0.10: Attribute in die Kurzdaten übernehmen, damit
+ * der Filter sie kennt. In kleinen Schritten, damit auch tausende Caches gehen.
+ */
+export async function addAttributeKeys(): Promise<void> {
+  const d = await db();
+  const codes = (await d.getAll('caches')).filter((c) => !c.attrs).map((c) => c.code);
+  for (let i = 0; i < codes.length; i += 200) {
+    const tx = d.transaction(['caches', 'details'], 'readwrite');
+    await Promise.all(
+      codes.slice(i, i + 200).map(async (code) => {
+        const [c, det] = await Promise.all([tx.objectStore('caches').get(code), tx.objectStore('details').get(code)]);
+        if (c && !c.attrs) await tx.objectStore('caches').put({ ...c, attrs: attributeKeys(det?.attributes ?? []) });
+      }),
+    );
+    await tx.done;
+  }
 }

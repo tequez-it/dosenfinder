@@ -3,14 +3,15 @@
 Web-App (PWA) fürs iPhone, um Geocaches aus GPX-Dateien und Pocket Queries offline zu finden.
 Bedienung und Look angelehnt an c:geo. Alle Daten bleiben auf dem Gerät – es gibt keinen Server und keinen Login.
 
-**Stand 0.9.0:**
+**Stand 0.10.0:**
 
 - **Bedienung wie c:geo:** feste Leiste unten (Start, Gespeichert, Karte, Suche, In der Nähe), Aktionen in Kopfleiste und ⋮-Menü
-- **Listen:** Kompassnadel je Cache, Farbstreifen für den Fundstatus, eigene Listen, Auswahlmodus, Sortierung, Filter
-- **Details:** Reiter Details, Beschreibung, Logbuch, Wegpunkte, Variablen; Sterne für D/T, Attribute als Symbole
+- **Listen:** Kompassnadel je Cache, Farbstreifen für den Fundstatus, eigene Listen, Auswahlmodus, Sortierung
+- **Filter:** Typ, D/T, Größe, Status, Entfernung, Attribute, Besitzer, Notiz, Listen; Filter unter eigenem Namen speichern
+- **Details:** Reiter Details, Beschreibung, Logbuch, Wegpunkte, Bilder (auch offline), Variablen; Sterne für D/T, Attribute als Symbole
 - **Kompass:** drehende Rose, Hinweis, Zielauswahl, wahlweise nur GPS
-- **Karte:** OpenStreetMap (nur online, angesehene Bereiche auch offline), Cache-Fenster, Wegpunkte, Linie zum Ziel
-- **Loggen:** offline, Export als geocache_visits.txt
+- **Karte:** OpenStreetMap (nur online, angesehene Bereiche auch offline), Cache-Fenster, Wegpunkte, Linie zum Ziel, Blickrichtung, Kartendrehung, Ausschnitt als Liste
+- **Loggen:** offline, Vorlagen und Signatur mit Platzhaltern, Export als geocache_visits.txt
 - **Rätsel:** Variablen, berechnete Koordinaten mit Formeln (auch Bereiche wie `[:0-9]`), Projektion, Lösungsprüfer
 - **Daten:** Import von GPX und Pocket-Query-ZIP, GPX-Export, Datensicherung als Datei
 
@@ -53,6 +54,8 @@ src/
   tools.ts    Koordinaten in Beschreibungen finden, Lösungsprüfer erkennen
   fieldnotes.ts Field Notes: Logtypen und Dateiformat für geocaching.com
   logDraft.ts Nicht gespeicherte Log-Entwürfe
+  logTemplates.ts Log-Vorlagen, Signatur und Platzhalter
+  images.ts   Bilder aus Beschreibungen finden und offline speichern
   waypoints.ts Listing-Wegpunkte, eingetragene Koordinaten und eigene Wegpunkte zusammenführen
   update.ts   Neue App-Version erst auf der Startseite laden
 testdata/     selbst erstellte, erfundene Testdaten

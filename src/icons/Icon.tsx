@@ -47,6 +47,11 @@ const ICONS = {
   copy: p('M8.500 8.500h11v11h-11zM15.500 8.500v-4h-11v11h4'),
   settings: p('M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0'),
   right: p('M9.500 5.500L16 12l-6.500 6.500'),
+  left: p('M14.500 5.500L8 12l6.500 6.500'),
+  image: <>{p('M4 5h16v14H4zM4.500 17l5-5.500 4 4 2.500-2.500 3.500 3.500')}{dot(15.500, 9, 1.500)}</>,
+  download: p('M12 4v10M8 10.500l4 4 4-4M5 19.500h14'),
+  insert: p('M4.500 5.500h15M4.500 10h6M4.500 14.500h4M4.500 19h15M16 9v7M12.500 12.500h7'),
+  rotate: p('M18.500 8A7.500 7.500 0 1 0 19.500 12M19 3.500V8h-4.500'),
 } satisfies Record<string, JSX.Element>;
 
 export type IconName = keyof typeof ICONS;

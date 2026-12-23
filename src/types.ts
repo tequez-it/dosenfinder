@@ -46,6 +46,8 @@ export interface CacheSummary {
   archived: boolean;
   /** Zeitpunkt des Imports (ms) */
   importedAt: number;
+  /** Attribute für den Filter: "+dogs" = vorhanden, "-dogs" = ausdrücklich nicht (seit 0.10) */
+  attrs?: string[];
   /** lat/lon sind vom Nutzer korrigiert (z. B. gelöstes Mystery-Final) */
   corrected?: boolean;
 }
@@ -134,6 +136,13 @@ export interface CacheDetails {
 export interface ParsedCache {
   summary: CacheSummary;
   details: CacheDetails;
+  /** Koordinaten laut Listing, wenn die Datei korrigierte enthält (Export aus c:geo, GSAK oder Dosenfinder) */
+  original?: LatLonPair;
+}
+
+/** Attribute in der Kurzform für den Filter */
+export function attributeKeys(attributes: CacheAttribute[]): string[] {
+  return attributes.map((a) => `${a.inc ? '+' : '-'}${a.name.trim().toLowerCase()}`);
 }
 
 export interface ParsedWaypoint extends Waypoint {

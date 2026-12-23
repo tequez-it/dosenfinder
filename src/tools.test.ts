@@ -55,4 +55,16 @@ describe('GPX-Export', () => {
     expect(again.waypoints).toHaveLength(1);
     expect(again.waypoints[0]).toMatchObject({ parentCode: 'GCTEST3', name: 'Final <gelöst>', comment: 'A & B' });
   });
+  it('GPX-Export behält die Koordinaten aus dem Listing neben den korrigierten', () => {
+    const [first] = parseGpx(readFileSync(resolve(__dirname, '../testdata/beispiel-pq.gpx'), 'utf-8'), 1).caches;
+    const original = { lat: first.summary.lat, lon: first.summary.lon };
+    const summary = { ...first.summary, lat: 50.123456, lon: 10.654321, corrected: true };
+    const [again] = parseGpx(buildGpx([{ summary, details: first.details, original }]), 1).caches;
+    expect(again.summary).toMatchObject({ lat: 50.123456, lon: 10.654321 });
+    expect(again.original).toEqual(original);
+    // Ohne Korrektur steht nichts Zusätzliches in der Datei
+    expect(buildGpx([{ summary: first.summary, original }])).not.toContain('BeforeCorrect>');
+    expect(first.summary.attrs).toContain('+dogs');
+  });
+
 });
