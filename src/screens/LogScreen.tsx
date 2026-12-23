@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'preact/hooks';
-import { deleteFieldNote, getFieldNote, getSummary, saveFieldNote } from '../db';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { deleteFieldNote, getAllFieldNotes, getAllSummaries, getFieldNote, getSummary, saveFieldNote } from '../db';
 import { FIELD_NOTE_TYPES, fromLocalInput, toLocalInput, typesFor, type FieldNote, type FieldNoteType } from '../fieldnotes';
 import { clearDraft, loadDraft, saveDraft, type LogDraft } from '../logDraft';
+import { fillTemplate, findNumber, loadLogSettings } from '../logTemplates';
 import { Header, IconButton } from '../components/Header';
+import { insertAt } from '../components/PlaceholderButton';
 import { MenuButton } from '../components/Menu';
 import { Confirm } from '../components/Dialog';
 import { TypeIcon } from '../components/TypeIcon';
+import { hashFor } from '../routes';
 import type { CacheSummary } from '../types';
 
 interface Props {
@@ -25,15 +28,33 @@ export function LogScreen({ code, onDone }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   /** beim Öffnen wurde ein nicht gespeicherter Entwurf geladen */
   const [restored, setRestored] = useState(false);
+  const [settings] = useState(loadLogSettings);
+  const field = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    Promise.all([getSummary(code), getFieldNote(code)]).then(([summary, existing]) => {
-      setData({ summary, existing });
+    Promise.all([getSummary(code), getFieldNote(code)]).then(async ([summary, existing]) => {
       const draft = loadDraft(code);
-      fill(draft ?? savedState(summary, existing));
+      const start = draft ?? savedState(summary, existing);
+      // Neuer Log: Signatur gleich einsetzen, wenn gewünscht
+      if (!draft && !existing && settings.autoSignature && settings.signature.trim()) {
+        start.text = `\n\n${await filled(settings.signature, summary, start.date)}`;
+      }
+      setData({ summary, existing });
+      fill(start);
       setRestored(draft !== null);
+      // Schreibmarke vor die Signatur
+      if (!draft && !existing && start.text) requestAnimationFrame(() => field.current?.setSelectionRange(0, 0));
     });
   }, [code]);
+
+  /** Platzhalter ersetzen; die Fundnummer nur ausrechnen, wenn sie gebraucht wird */
+  const filled = async (template: string, summary: CacheSummary | undefined, localDate: string): Promise<string> => {
+    const at = new Date(fromLocalInput(localDate));
+    const number = template.includes('[NUMBER]')
+      ? findNumber(settings, code, at, await getAllFieldNotes(), settings.findBase === null ? await getAllSummaries() : [])
+      : 0;
+    return fillTemplate(template, { code, cache: summary, date: at, number });
+  };
 
   const savedState = (summary: CacheSummary | undefined, existing: FieldNote | undefined): LogDraft =>
     existing
@@ -72,6 +93,11 @@ export function LogScreen({ code, onDone }: Props) {
     onDone();
   };
 
+  const insert = async (template: string) => {
+    const add = await filled(template, data.summary, date);
+    edit({ text: insertAt(field.current, field.current?.value ?? text, add).slice(0, 4000) });
+  };
+
   const remove = async () => {
     await deleteFieldNote(code);
     clearDraft(code);
@@ -88,7 +114,18 @@ export function LogScreen({ code, onDone }: Props) {
         actions={
           <>
             <IconButton icon="save" label="Speichern" disabled={busy} onClick={() => void save()} />
-            {data.existing && <MenuButton items={[{ icon: 'trash', label: 'Log löschen', danger: true, onClick: () => setConfirmDelete(true) }]} />}
+            <MenuButton
+              items={[
+                settings.templates.length > 0 && {
+                  icon: 'insert',
+                  label: 'Vorlage einfügen',
+                  items: settings.templates.map((t) => ({ icon: 'insert' as const, label: t.title, onClick: () => void insert(t.text) })),
+                },
+                !!settings.signature.trim() && { icon: 'pen', label: 'Signatur einfügen', onClick: () => void insert(settings.signature) },
+                { icon: 'settings', label: 'Vorlagen und Signatur bearbeiten', onClick: () => (location.hash = hashFor({ name: 'settings' })) },
+                !!data.existing && { icon: 'trash', label: 'Log löschen', danger: true, onClick: () => setConfirmDelete(true) },
+              ]}
+            />
           </>
         }
       />
@@ -115,6 +152,7 @@ export function LogScreen({ code, onDone }: Props) {
           <input class="log-pick" type="datetime-local" value={date} aria-label="Datum und Uhrzeit" onInput={(e) => edit({ date: (e.target as HTMLInputElement).value })} />
         </div>
         <textarea
+          ref={field}
           class="field log-text-field"
           rows={9}
           value={text}

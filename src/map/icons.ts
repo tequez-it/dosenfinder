@@ -92,3 +92,26 @@ export function createRing(ratio: number): ImageData {
   ctx.stroke();
   return imageOf(ctx);
 }
+
+/** Eigener Standort: blauer Punkt, mit bekannter Blickrichtung zusätzlich ein Pfeil nach oben */
+export const ME_SIZE = 52;
+export function createMe(arrow: boolean, ratio: number): ImageData {
+  const ctx = canvas(ME_SIZE, ME_SIZE, ratio);
+  const m = ME_SIZE / 2;
+  if (arrow) {
+    ctx.fillStyle = '#1a73e8';
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    const tip = new Path2D(`M${m} 2l10 15q-10-6-20 0z`);
+    ctx.fill(tip);
+    ctx.stroke(tip);
+  }
+  ctx.beginPath();
+  ctx.arc(m, m, 9.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#1a73e8';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#fff';
+  ctx.stroke();
+  return imageOf(ctx);
+}

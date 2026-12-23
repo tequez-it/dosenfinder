@@ -23,6 +23,8 @@ const permissionFn = (): PermissionFn | undefined =>
 
 /** Freigabe gilt, bis die App neu gestartet wird – deshalb nur einmal fragen */
 let permission: Promise<'granted' | 'denied'> | null = null;
+/** Schon sichtbare Seiten, die von einer späteren Freigabe erfahren müssen (z. B. die Karte) */
+const waiting = new Set<(p: Promise<'granted' | 'denied'>) => void>();
 
 /**
  * iOS gibt den Kompass nur nach einem Tipp frei. Deshalb direkt beim Tippen auf
@@ -45,6 +47,7 @@ export function requestCompass(): Promise<'granted' | 'denied'> | null {
     }).catch(() => {
       permission = null;
     });
+    waiting.forEach((f) => f(p));
   }
   return permission;
 }
@@ -93,7 +96,11 @@ export function useHeading(): { state: HeadingState; requestPermission: () => vo
   }, []);
 
   // Freigabe läuft schon (Tipp auf "Navigieren") oder liegt von vorhin vor
-  useEffect(() => waitFor(permission), []);
+  useEffect(() => {
+    waitFor(permission);
+    waiting.add(waitFor);
+    return () => void waiting.delete(waitFor);
+  }, []);
 
   useEffect(() => {
     if (!listening) return;
@@ -149,7 +156,10 @@ export function useHeading(): { state: HeadingState; requestPermission: () => vo
     };
   }, [listening]);
 
-  const requestPermission = useCallback(() => waitFor(requestCompass()), []);
+  const requestPermission = useCallback(() => {
+    // Ist die Freigabe schon da, meldet sich requestCompass nicht noch einmal
+    waitFor(requestCompass());
+  }, []);
 
   return { state, requestPermission };
 }

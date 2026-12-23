@@ -56,6 +56,7 @@ export function Home({ go }: Props) {
                 { icon: 'import', label: 'Importieren', onClick: () => go({ name: 'import' }) },
                 { icon: 'list', label: 'Listen verwalten', onClick: () => go({ name: 'lists' }) },
                 { icon: 'save', label: 'Sichern / Wiederherstellen', onClick: () => go({ name: 'backup' }) },
+                { icon: 'settings', label: 'Einstellungen', onClick: () => go({ name: 'settings' }) },
                 { icon: 'info', label: 'Über Dosenfinder', onClick: () => setAbout(true) },
               ]}
             />

@@ -44,6 +44,18 @@ export default defineConfig({
         // StaleWhileRevalidate: online wird jede Kachel normal neu geladen (kein Vorab-Download),
         // offline kommt die zuletzt gesehene Version aus dem Speicher.
         runtimeCaching: [
+          // Bilder aus Cache-Beschreibungen: einmal geladen, bleiben sie für unterwegs auf dem Gerät.
+          // Der Name muss zu IMAGE_CACHE in src/images.ts passen.
+          {
+            urlPattern: ({ request, sameOrigin, url }) => request.destination === 'image' && !sameOrigin && url.hostname !== 'tile.openstreetmap.org',
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'cache-bilder',
+              expiration: { maxEntries: 5000, purgeOnQuotaError: true },
+              cacheableResponse: { statuses: [0, 200] },
+              matchOptions: { ignoreVary: true },
+            },
+          },
           {
             urlPattern: /^https:\/\/tile\.openstreetmap\.org\//,
             handler: 'StaleWhileRevalidate',

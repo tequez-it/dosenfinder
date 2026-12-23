@@ -1,8 +1,10 @@
-import type { CacheDetails, CacheSummary, Waypoint } from '../types';
+import type { CacheDetails, CacheSummary, LatLonPair, Waypoint } from '../types';
 
 /*
  * GPX-Export im Groundspeak-Format (wie Pocket Queries), damit andere Programme
- * – und Dosenfinder selbst – die Datei wieder einlesen können.
+ * – und Dosenfinder selbst – die Datei wieder einlesen können. Korrigierte
+ * Koordinaten stehen wie bei c:geo und GSAK an der üblichen Stelle, die aus dem
+ * Listing daneben in LatBeforeCorrect/LonBeforeCorrect.
  */
 
 const esc = (s: string) =>
@@ -15,6 +17,8 @@ export interface ExportItem {
   summary: CacheSummary;
   details?: CacheDetails;
   ownWaypoints?: Waypoint[];
+  /** Koordinaten laut Listing, falls der Nutzer sie korrigiert hat */
+  original?: LatLonPair | null;
 }
 
 function waypointXml(parentCode: string, w: Waypoint, i: number): string {
@@ -34,12 +38,20 @@ function waypointXml(parentCode: string, w: Waypoint, i: number): string {
 export function buildGpx(items: ExportItem[], now = new Date()): string {
   const parts: string[] = [];
   parts.push(`<?xml version="1.0" encoding="utf-8"?>
-<gpx xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.0" creator="Dosenfinder" xmlns="http://www.topografix.com/GPX/1/0" xmlns:groundspeak="http://www.groundspeak.com/cache/1/0/1">
+<gpx xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.0" creator="Dosenfinder" xmlns="http://www.topografix.com/GPX/1/0" xmlns:groundspeak="http://www.groundspeak.com/cache/1/0/1" xmlns:gsak="http://www.gsak.net/xmlv1/6">
   <name>Dosenfinder-Export</name>
   <time>${now.toISOString()}</time>
 `);
   const wpts: string[] = [];
-  for (const { summary: c, details: d, ownWaypoints } of items) {
+  for (const { summary: c, details: d, ownWaypoints, original } of items) {
+    const gsak =
+      c.corrected && original
+        ? `    <gsak:wptExtension>
+      <gsak:LatBeforeCorrect>${num(original.lat)}</gsak:LatBeforeCorrect>
+      <gsak:LonBeforeCorrect>${num(original.lon)}</gsak:LonBeforeCorrect>
+    </gsak:wptExtension>
+`
+        : '';
     const logs = (d?.logs ?? [])
       .map(
         (l) => `        <groundspeak:log id="${esc(l.id)}">
@@ -80,7 +92,7 @@ ${attrs}
 ${logs}
       </groundspeak:logs>
     </groundspeak:cache>
-  </wpt>
+${gsak}  </wpt>
 `);
     let i = 1;
     for (const w of [...(d?.waypoints ?? []), ...(ownWaypoints ?? [])]) {

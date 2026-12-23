@@ -4,7 +4,7 @@ import type { GeoJSONSource, Map as MLMap, MapMouseEvent, PointLike } from 'mapl
 import type { FeatureCollection } from 'geojson';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { getAllFieldNotes, getAllSummaries, getDetails, getUserData, getWaypoints, saveNote } from '../db';
+import { getDetails, getUserData, getWaypoints, saveNote } from '../db';
 import { distance, formatDistance, formatRating } from '../geo';
 import { formatCoordsDot, formatDate } from '../format';
 import { isDefault, loadFilters, matches, saveFilters, type Filters } from '../filters';
@@ -14,12 +14,15 @@ import { MenuButton } from '../components/Menu';
 import { Dialog } from '../components/Dialog';
 import { Stars } from '../components/Stars';
 import { TypeIcon } from '../components/TypeIcon';
-import { FilterPanel } from '../components/FilterPanel';
+import { FilterSheet } from '../components/FilterSheet';
+import { MapHeading } from '../components/MapHeading';
+import { useCacheData } from '../hooks/useCacheData';
+import { requestCompass } from '../hooks/useHeading';
 import { Icon } from '../icons/Icon';
 import { TYPE_STYLE } from '../icons/shapes';
 import { useLists } from '../hooks/useLists';
-import { createIcon, createRing, ICON_STATES, iconName, type IconState } from '../map/icons';
-import { getLastView, OSM_STYLE, setLastView } from '../map/mapView';
+import { createIcon, createMe, createRing, ICON_STATES, iconName, type IconState } from '../map/icons';
+import { getLastView, loadRotation, OSM_STYLE, ROTATION_LABELS, saveRotation, setLastView, type MapRotation } from '../map/mapView';
 import { markFor, statusText } from '../marks';
 import type { FieldNote } from '../fieldnotes';
 import { appleMapsUrl } from './CacheDetail';
@@ -37,16 +40,14 @@ interface Props {
   onNavigate: (code: string, waypoint?: string) => void;
   onLog: (code: string) => void;
   onImport: () => void;
+  /** Caches im Ausschnitt als Liste zeigen ("west,süd,ost,nord") */
+  onList: (bounds: string) => void;
 }
 
 interface TargetPoint {
   lat: number;
   lon: number;
   title: string;
-}
-
-function point(lon: number, lat: number): FeatureCollection {
-  return { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} }] };
 }
 
 /** Ab dieser Zoomstufe Symbole statt Punkte */
@@ -78,13 +79,12 @@ function cachesToGeoJSON(caches: CacheSummary[], notes: Map<string, FieldNote>):
   };
 }
 
-export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImport }: Props) {
+export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImport, onList }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MLMap | null>(null);
   const sheet = useRef<HTMLElement>(null);
   const [mapReady, setMapReady] = useState(false);
-  const [caches, setCaches] = useState<CacheSummary[] | null>(null);
-  const [notes, setNotes] = useState<Map<string, FieldNote>>(new Map());
+  const { caches, notes, users, reload } = useCacheData();
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [showFilters, setShowFilters] = useState(false);
   const [selected, setSelected] = useState<string | null>(target?.code ?? null);
@@ -93,13 +93,15 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
   const [online, setOnline] = useState(navigator.onLine);
   /** Karte läuft mit dem eigenen Standort mit, bis man sie verschiebt */
   const [follow, setFollow] = useState(false);
+  const [rotation, setRotation] = useState<MapRotation>(loadRotation);
+  /** Karte steht nicht genordet: Knopf zum Zurückdrehen zeigen */
+  const [bearing, setBearing] = useState(getLastView()?.bearing ?? 0);
+  const touching = useRef(false);
   const position = usePosition();
   const pos = position.status === 'ok' ? position.pos : null;
   const listsState = useLists();
 
   useEffect(() => {
-    getAllFieldNotes().then((n) => setNotes(new Map(n.map((x) => [x.code, x])))).catch(() => {});
-    getAllSummaries().then(setCaches).catch(() => setCaches([]));
     const on = () => setOnline(true);
     const off = () => setOnline(false);
     window.addEventListener('online', on);
@@ -110,14 +112,11 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
     };
   }, []);
 
-  const visible = useMemo(
-    () => (caches ?? []).filter((c) => listsState.inActive(c.code) && matches(c, filters)),
-    [caches, filters, listsState.active, listsState.memberships],
-  );
-  const availableTypes = useMemo(
-    () => [...new Set<CacheType>((caches ?? []).map((c) => c.type))].sort(),
-    [caches],
-  );
+  // Nur auf ~10 m genau, damit die Karte nicht bei jedem GPS-Zucken neu filtert
+  const posKey = pos ? `${pos.lat.toFixed(4)},${pos.lon.toFixed(4)}` : '';
+  const ctx = useMemo(() => ({ pos, notes, users }), [posKey, notes, users]);
+  const inList = useMemo(() => (caches ?? []).filter((c) => listsState.inActive(c.code)), [caches, listsState.active, listsState.memberships]);
+  const visible = useMemo(() => inList.filter((c) => matches(c, filters, ctx)), [inList, filters, ctx]);
 
   // Karte einmalig anlegen
   useEffect(() => {
@@ -128,14 +127,16 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
       style: OSM_STYLE,
       center: last ? [last.lng, last.lat] : [10.45, 51.16],
       zoom: last ? last.zoom : 5,
+      bearing: last && loadRotation() !== 'off' ? last.bearing : 0,
       attributionControl: { compact: true },
-      // Karte bleibt genordet – wie beim Navigieren erwartet
-      dragRotate: false,
       pitchWithRotate: false,
       touchPitch: false,
     });
-    map.touchZoomRotate.disableRotation();
     mapRef.current = map;
+    map.on('touchstart', () => (touching.current = true));
+    map.on('touchend', (e) => (touching.current = e.originalEvent.touches.length > 0));
+    map.on('touchcancel', () => (touching.current = false));
+    map.on('rotate', () => setBearing(map.getBearing()));
 
     map.on('load', () => {
       const ratio = window.devicePixelRatio || 1;
@@ -214,15 +215,19 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
       });
 
       map.addSource('me', { type: 'geojson', data: EMPTY });
+      map.addImage('me', createMe(false, ratio), { pixelRatio: ratio });
+      map.addImage('me-arrow', createMe(true, ratio), { pixelRatio: ratio });
       map.addLayer({
         id: 'me',
-        type: 'circle',
+        type: 'symbol',
         source: 'me',
-        paint: {
-          'circle-radius': 8,
-          'circle-color': '#1a73e8',
-          'circle-stroke-color': '#fff',
-          'circle-stroke-width': 3,
+        layout: {
+          'icon-image': ['get', 'icon'],
+          // Pfeil dreht sich mit der Karte, zeigt also immer in die echte Richtung
+          'icon-rotate': ['get', 'heading'],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
         },
       });
 
@@ -253,7 +258,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
 
     map.on('moveend', () => {
       const c = map.getCenter();
-      setLastView({ lng: c.lng, lat: c.lat, zoom: map.getZoom() });
+      setLastView({ lng: c.lng, lat: c.lat, zoom: map.getZoom(), bearing: map.getBearing() });
     });
 
     return () => {
@@ -280,14 +285,25 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
     map.fitBounds(bounds, { padding: 50, maxZoom: 15, duration: 0 });
   }, [mapReady, visible]);
 
-  // Eigener Standort
+  // Kartendrehung einstellen
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapReady) return;
-    (map.getSource('me') as GeoJSONSource).setData(
-      pos ? point(pos.lon, pos.lat) : EMPTY,
-    );
-  }, [mapReady, pos?.lat, pos?.lon]);
+    if (!map) return;
+    if (rotation === 'manual') {
+      map.touchZoomRotate.enableRotation();
+      map.dragRotate.enable();
+    } else {
+      map.touchZoomRotate.disableRotation();
+      map.dragRotate.disable();
+    }
+    if (rotation === 'off' && map.getBearing() !== 0) map.easeTo({ bearing: 0, duration: 200 });
+  }, [rotation]);
+  const chooseRotation = (r: MapRotation) => {
+    // Im Tipp aufrufen, sonst gibt iOS den Kompass nicht frei
+    if (r === 'auto') void requestCompass()?.catch(() => {});
+    saveRotation(r);
+    setRotation(r);
+  };
 
   // Gewählter Cache auch dann, wenn ihn der Filter gerade ausblendet (z. B. Ziel aus der Navigation)
   const selectedCache = selected ? (caches ?? []).find((c) => c.code === selected) ?? null : null;
@@ -380,27 +396,33 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
     );
   }, [mapReady, selectedCache, notes]);
 
+  // Dreht die Karte mit der Blickrichtung, würde jede Drehung eine laufende Animation abbrechen
+  const move = (o: { center?: [number, number]; zoom?: number; bearing?: number; offset?: [number, number]; duration?: number }) => {
+    const map = mapRef.current;
+    if (map) map.easeTo(rotation === 'auto' ? { ...o, duration: 0 } : o);
+  };
+
   // Verdeckt das Cache-Fenster den gewählten Cache, rückt die Karte nach
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !selectedCache || !sheet.current) return;
     const p = map.project([selectedCache.lon, selectedCache.lat]);
     const free = map.getContainer().clientHeight - sheet.current.clientHeight;
-    if (p.y > free - 10 || p.y < 60) map.easeTo({ center: [selectedCache.lon, selectedCache.lat], offset: [0, (free - map.getContainer().clientHeight) / 2], duration: 300 });
+    if (p.y > free - 10 || p.y < 60) move({ center: [selectedCache.lon, selectedCache.lat], offset: [0, (free - map.getContainer().clientHeight) / 2], duration: 300 });
   }, [mapReady, selectedCache?.code]);
 
   const centerOnMe = () => {
     const map = mapRef.current;
     if (!map || !pos) return;
     setFollow(true);
-    map.easeTo({ center: [pos.lon, pos.lat], zoom: Math.max(map.getZoom(), 15) });
+    move({ center: [pos.lon, pos.lat], zoom: Math.max(map.getZoom(), 15) });
   };
 
   // Beim Gehen mitlaufen (nicht mitten im Zoomen dazwischenfunken)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !follow || !pos || map.isZooming()) return;
-    map.easeTo({ center: [pos.lon, pos.lat], duration: 500 });
+    move({ center: [pos.lon, pos.lat], duration: 500 });
   }, [mapReady, follow, pos?.lat, pos?.lon]);
 
   const updateFilters = (f: Filters) => {
@@ -409,9 +431,12 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
   };
 
   const total = caches?.length ?? 0;
-  const inList = (caches ?? []).filter((c) => listsState.inActive(c.code)).length;
-  const subtitle = caches === null ? 'Lade …' : visible.length === inList ? `${visible.length} Caches` : `${visible.length} von ${inList} Caches`;
-  const zoom = (by: number) => mapRef.current?.easeTo({ zoom: mapRef.current.getZoom() + by, duration: 200 });
+  const subtitle = caches === null ? 'Lade …' : visible.length === inList.length ? `${visible.length} Caches` : `${visible.length} von ${inList.length} Caches`;
+  const showAsList = () => {
+    const b = mapRef.current?.getBounds();
+    if (b) onList([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map((x) => x.toFixed(5)).join(','));
+  };
+  const zoom = (by: number) => mapRef.current && move({ zoom: mapRef.current.getZoom() + by, duration: 200 });
 
   return (
     <div class={`screen map-screen ${onBack ? '' : 'map-with-nav'}`}>
@@ -421,20 +446,32 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
         icon={targetCache ? <TypeIcon type={targetCache.type} found={targetCache.found} size={28} /> : undefined}
         onBack={onBack}
         actions={
-          total > 0 && (
-            <IconButton icon="filter" label="Filter" active={!isDefault(filters)} onClick={() => setShowFilters(!showFilters)} />
-          )
+          <>
+            {total > 0 && <IconButton icon="filter" label="Filter" active={!isDefault(filters)} onClick={() => setShowFilters(true)} />}
+            <MenuButton
+              items={[
+                total > 0 && { icon: 'list', label: 'Als Liste anzeigen', onClick: showAsList },
+                {
+                  icon: 'rotate',
+                  label: `Kartendrehung: ${ROTATION_LABELS[rotation]}`,
+                  items: (Object.keys(ROTATION_LABELS) as MapRotation[]).map((r) => ({
+                    icon: r === rotation ? ('check' as const) : undefined,
+                    label: ROTATION_LABELS[r],
+                    onClick: () => chooseRotation(r),
+                  })),
+                },
+              ]}
+            />
+          </>
         }
       />
+      <MapHeading map={mapRef.current} ready={mapReady} pos={pos} course={position.status === 'ok' ? position.course : null} rotate={rotation === 'auto'} touching={touching} />
+      {showFilters && (
+        <FilterSheet filters={filters} caches={inList} ctx={ctx} lists={listsState.lists} onChange={updateFilters} onClose={() => setShowFilters(false)} />
+      )}
 
       <div class="map-wrap">
         <div ref={container} class="map" />
-
-        {showFilters && (
-          <div class="map-overlay-top">
-            <FilterPanel filters={filters} availableTypes={availableTypes} onChange={updateFilters} />
-          </div>
-        )}
 
         {!online && <div class="map-banner">Offline – nur schon angesehene Kartenbereiche sind verfügbar. Caches bleiben sichtbar.</div>}
 
@@ -443,6 +480,22 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
             Noch keine Caches gespeichert.{' '}
             <button class="text-btn" onClick={onImport}>Importieren</button>
           </div>
+        )}
+
+        {(rotation === 'auto' || Math.abs(bearing) > 0.5) && (
+          <button
+            class={`map-btn map-north ${rotation === 'auto' ? 'map-btn-on' : ''}`}
+            onClick={() => {
+              if (rotation === 'auto') chooseRotation('manual');
+              mapRef.current?.easeTo({ bearing: 0, duration: 250 });
+            }}
+            aria-label="Karte nach Norden ausrichten"
+          >
+            <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" style={{ transform: `rotate(${-bearing}deg)` }}>
+              <path d="M15 3l5 12H10z" fill="#c8202a" />
+              <path d="M15 27l5-12H10z" fill="#8d959b" />
+            </svg>
+          </button>
         )}
 
         <div class="map-bottom">
@@ -471,6 +524,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
               onDetails={() => onDetails(selectedCache.code)}
               onNavigate={() => onNavigate(selectedCache.code, activeWp?.code)}
               onLog={() => onLog(selectedCache.code)}
+              onNoteSaved={() => void reload()}
             />
           )}
         </div>
@@ -489,10 +543,11 @@ interface SheetProps {
   onDetails: () => void;
   onNavigate: () => void;
   onLog: () => void;
+  onNoteSaved: () => void;
 }
 
 /** Fenster zum angetippten Cache (oder Wegpunkt), aufgebaut wie in c:geo. */
-function CacheSheet({ sheetRef, cache: c, note, waypoint: w, pos, onClose, onDetails, onNavigate, onLog }: SheetProps) {
+function CacheSheet({ sheetRef, cache: c, note, waypoint: w, pos, onClose, onDetails, onNavigate, onLog, onNoteSaved }: SheetProps) {
   const [hint, setHint] = useState('');
   const [userNote, setUserNote] = useState('');
   const [showHint, setShowHint] = useState(false);
@@ -588,6 +643,7 @@ function CacheSheet({ sheetRef, cache: c, note, waypoint: w, pos, onClose, onDet
                   await saveNote(c.code, editNote);
                   setUserNote(editNote);
                   setEditNote(null);
+                  onNoteSaved();
                 }}
               >
                 Speichern

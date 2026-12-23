@@ -11,6 +11,8 @@ import { MenuButton } from '../components/Menu';
 import { Stars } from '../components/Stars';
 import { TypeIcon } from '../components/TypeIcon';
 import { VariablesTab } from './VariablesTab';
+import { ImagesTab } from './ImagesTab';
+import { findImages } from '../images';
 import { Icon } from '../icons/Icon';
 import { findCheckers, findCoordsInText, htmlToText } from '../tools';
 import { FIELD_NOTE_TYPES, type FieldNote } from '../fieldnotes';
@@ -36,7 +38,7 @@ interface Props {
   onShowMap: (waypoint?: string) => void;
 }
 
-type Tab = 'details' | 'description' | 'logs' | 'waypoints' | 'variables';
+type Tab = 'details' | 'description' | 'logs' | 'waypoints' | 'images' | 'variables';
 
 type Loaded = { summary: CacheSummary; details: CacheDetails | undefined; note: FieldNote | undefined; user: UserData } | null | 'missing';
 
@@ -65,6 +67,7 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
     window.scrollTo(0, 0);
   };
   const position = usePosition();
+  const images = useMemo(() => (data && data !== 'missing' ? findImages(data.details) : []), [data]);
 
   const reload = () =>
     Promise.all([getSummary(code), getDetails(code), getFieldNote(code), getUserData(code)])
@@ -95,6 +98,7 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
     { id: 'description', label: 'Beschreibung' },
     { id: 'logs', label: `Logbuch${d?.logs.length ? ` (${d.logs.length})` : ''}` },
     { id: 'waypoints', label: `Wegpunkte${allWaypoints.length ? ` (${allWaypoints.length})` : ''}` },
+    { id: 'images', label: `Bilder${images.length ? ` (${images.length})` : ''}` },
     { id: 'variables', label: `Variablen${Object.keys(user.variables ?? {}).length ? ` (${Object.keys(user.variables ?? {}).length})` : ''}` },
   ];
 
@@ -113,7 +117,7 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
   };
   const exportGpx = () =>
     shareOrDownload(
-      buildGpx([{ summary: c, details: d && { ...d, waypoints: listingWaypoints(d, user) }, ownWaypoints: user.ownWaypoints }]),
+      buildGpx([{ summary: c, details: d && { ...d, waypoints: listingWaypoints(d, user) }, ownWaypoints: user.ownWaypoints, original: user.original }]),
       `${c.code}.gpx`,
       'application/gpx+xml',
     );
@@ -210,6 +214,7 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
         )}
         {tab === 'description' && <DescriptionTab c={c} d={d} user={user} onEditNote={() => setDialog('note')} />}
         {tab === 'logs' && <LogsTab d={d} note={note} onLog={onLog} />}
+        {tab === 'images' && <ImagesTab images={images} />}
         {tab === 'variables' && <VariablesTab c={c} user={user} pos={pos} onChanged={reload} onNavigate={onNavigate} />}
         {tab === 'waypoints' && (
           <WaypointsTab
@@ -590,13 +595,13 @@ function WaypointsTab(props: {
           editWp!.comment && <p class="wp-comment">{editWp!.comment}</p>
         ) : (
           <>
-            <label class="filter-section-title" for="wp-name">Name</label>
+            <label class="form-title" for="wp-name">Name</label>
             <input id="wp-name" class="field" value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
-            <label class="filter-section-title" for="wp-comment">Notiz</label>
+            <label class="form-title" for="wp-comment">Notiz</label>
             <input id="wp-comment" class="field" value={comment} onInput={(e) => setComment((e.target as HTMLInputElement).value)} />
           </>
         )}
-        <div class="filter-section-title">Koordinaten</div>
+        <div class="form-title">Koordinaten</div>
         <CoordsEditor
           initial={editWp && editWp.lat !== null && editWp.lon !== null ? { lat: editWp.lat, lon: editWp.lon } : null}
           base={{ lat: c.lat, lon: c.lon }}

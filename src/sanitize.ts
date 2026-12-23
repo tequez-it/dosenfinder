@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import { secureUrl } from './images';
 
 /*
  * Cache-Beschreibungen sind HTML von fremden Cache-Ownern. Bevor sie angezeigt
@@ -18,6 +19,10 @@ function ensureHook() {
   hooked = true;
   // Links immer in neuem Tab öffnen, ohne Zugriff auf unsere Seite
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName === 'IMG' && node.getAttribute('src')) {
+      node.setAttribute('src', secureUrl(node.getAttribute('src')!));
+      node.setAttribute('loading', 'lazy');
+    }
     if (node.tagName === 'A' && node.getAttribute('href')) {
       node.setAttribute('target', '_blank');
       node.setAttribute('rel', 'noopener noreferrer');
