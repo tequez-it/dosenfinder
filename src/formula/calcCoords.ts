@@ -1,10 +1,25 @@
-import { compile, FormulaError, MissingVariablesError, asString, type CompiledFormula, type VarLookup } from './formula';
+import {
+  compile,
+  FormulaError,
+  MissingVariablesError,
+  asNumber,
+  asString,
+  rangeVariables,
+  resolveVariables,
+  stripComments,
+  type CompiledFormula,
+  type VarLookup,
+} from './formula';
+import type { Waypoint } from '../types';
 
 /**
  * Berechnete Koordinate (wie "berechnete Koordinaten" in c:geo):
  * Breite und Länge werden getrennt eingegeben, jeweils "Grad° Minuten.Dezimalen",
  * wobei jeder Teil eine Formel sein darf, z. B.  N  50° 5A.B(C*2)7
  * Mehrere Teile direkt hintereinander werden aneinandergehängt.
+ *
+ * Die Dezimalen sind immer drei Stellen. Kommt weniger heraus, werden wie in
+ * c:geo vorne Nullen ergänzt: 59.(A*B) mit A=2, B=4 ist 59.008, nicht 59.800.
  */
 export interface CalcCoordDef {
   id: string;
@@ -15,11 +30,24 @@ export interface CalcCoordDef {
   lon: string;
 }
 
+export interface CalcPoint {
+  lat: number;
+  lon: number;
+  /** Nummer der Kombination – bleibt gleich, auch wenn andere Kombinationen ungültig sind */
+  index: number;
+  /** Werte der Variablen mit Bereich, z. B. "C=3" */
+  label: string;
+  /** Dezimalen hatten weniger als drei Stellen, vorne wurden Nullen ergänzt */
+  padded: boolean;
+}
+
 export interface CalcCoordResult {
   /** alle Ergebnisse (mehrere bei Bereichen wie [:1-3]) */
-  points: { lat: number; lon: number }[];
+  points: CalcPoint[];
   neededVars: string[];
   missing: string[];
+  /** Kombinationen ohne gültige Koordinate (z. B. 63 Minuten) */
+  skipped: number;
   error?: string;
 }
 
@@ -31,7 +59,7 @@ interface PartFormulas {
 
 /** "50° 5A.B(C*2)7" → Grad-, Minuten- und Dezimal-Formel */
 export function splitCoordPart(text: string): { deg: string; min: string; frac: string | null } {
-  const s = text.trim().replace(/[′']/g, '');
+  const s = stripComments(text.replace(/[′'’]/g, '')).trim();
   let degPart: string;
   let rest: string;
   const degIdx = s.indexOf('°');
@@ -80,64 +108,109 @@ function digits(v: string, what: string): string {
 
 const MAX_POINTS = 100;
 
-export function evaluateCalcCoord(def: Pick<CalcCoordDef, 'latHemi' | 'lat' | 'lonHemi' | 'lon'>, vars: VarLookup): CalcCoordResult {
+/**
+ * vars: Definitionen der Variablen (dann werden auch Bereiche in Variablen
+ * durchgerechnet) oder eine fertige Nachschlage-Funktion.
+ */
+export function evaluateCalcCoord(
+  def: Pick<CalcCoordDef, 'latHemi' | 'lat' | 'lonHemi' | 'lon'>,
+  vars: VarLookup | Record<string, string>,
+): CalcCoordResult {
+  const fail = (error: string, neededVars: string[] = []): CalcCoordResult => ({ points: [], neededVars, missing: [], skipped: 0, error });
   let lat: PartFormulas;
   let lon: PartFormulas;
   try {
     lat = compilePart(def.lat);
     lon = compilePart(def.lon);
   } catch (e) {
-    return { points: [], neededVars: [], missing: [], error: (e as Error).message };
+    return fail((e as Error).message);
   }
   const formulas = [lat.deg, lat.min, lat.frac, lon.deg, lon.min, lon.frac].filter((f): f is CompiledFormula => f !== null);
   const neededVars = [...new Set(formulas.flatMap((f) => f.neededVars))].sort();
+  const defs = typeof vars === 'function' ? null : vars;
+  const baseLookup = typeof vars === 'function' ? vars : resolveVariables(vars).lookup;
   const missing = neededVars.filter((n) => {
     try {
-      return vars(n) === undefined;
+      return baseLookup(n) === undefined;
     } catch {
       return false;
     }
   });
-  if (missing.length) return { points: [], neededVars, missing };
+  if (missing.length) return { points: [], neededVars, missing, skipped: 0 };
 
-  const total = formulas.reduce((n, f) => n * f.combinations, 1);
-  if (total > MAX_POINTS) {
-    return { points: [], neededVars, missing: [], error: `Zu viele Kombinationen (${total}, höchstens ${MAX_POINTS})` };
-  }
+  const ranges = defs ? rangeVariables(defs, neededVars) : [];
+  const direct = formulas.reduce((n, f) => n * f.combinations, 1);
+  const total = ranges.reduce((n, r) => n * r.combinations, direct);
+  if (total > MAX_POINTS) return fail(`Zu viele Kombinationen (${total}, höchstens ${MAX_POINTS})`, neededVars);
 
-  // Bereichs-Index auf die einzelnen Formeln verteilen
-  const idxFor = (combo: number) => {
-    const map = new Map<CompiledFormula, number>();
+  const calc = (p: PartFormulas, idx: Map<CompiledFormula, number>, lookup: VarLookup, maxDeg: number, label: string) => {
+    const deg = Number(digits(asString(p.deg.evaluate(lookup, idx.get(p.deg))), `${label} Grad`));
+    const minValue = p.min.evaluate(lookup, idx.get(p.min));
+    let min: number;
+    let padded = false;
+    if (p.frac) {
+      const frac = digits(asString(p.frac.evaluate(lookup, idx.get(p.frac))), `${label} Minuten-Dezimalen`);
+      padded = frac.length < 3;
+      min = Number(`${digits(asString(minValue), `${label} Minuten`)}.${frac.padStart(3, '0')}`);
+    } else {
+      // Ohne Punkt in der Formel darf das Ergebnis selbst Kommastellen haben, z. B. A/100
+      min = asNumber(minValue);
+    }
+    if (deg > maxDeg) throw new FormulaError(`${label}: ${deg}° ist zu groß`);
+    if (min < 0) throw new FormulaError(`${label}: Minuten sind negativ`);
+    if (min >= 60) throw new FormulaError(`${label}: ${min}' Minuten ist zu groß (unter 60)`);
+    return { value: deg + min / 60, padded };
+  };
+
+  const points: CalcPoint[] = [];
+  let skipped = 0;
+  let firstError = '';
+  for (let i = 0; i < total; i++) {
+    // Kombinations-Nummer auf die einzelnen Formeln und Variablen verteilen
+    const idx = new Map<CompiledFormula, number>();
     let div = 1;
     for (const f of formulas) {
-      map.set(f, Math.floor(combo / div) % f.combinations);
+      idx.set(f, Math.floor(i / div) % f.combinations);
       div *= f.combinations;
     }
-    return map;
-  };
-
-  const calc = (p: PartFormulas, idx: Map<CompiledFormula, number>, maxDeg: number, label: string) => {
-    const deg = Number(digits(asString(p.deg.evaluate(vars, idx.get(p.deg))), `${label} Grad`));
-    const minWhole = digits(asString(p.min.evaluate(vars, idx.get(p.min))), `${label} Minuten`);
-    const frac = p.frac ? digits(asString(p.frac.evaluate(vars, idx.get(p.frac!))), `${label} Minuten-Dezimalen`) : '0';
-    const min = Number(`${minWhole}.${frac}`);
-    if (deg > maxDeg) throw new FormulaError(`${label}: ${deg}° ist zu groß`);
-    if (min >= 60) throw new FormulaError(`${label}: ${min}' Minuten ist zu groß (unter 60)`);
-    return deg + min / 60;
-  };
-
-  const points: { lat: number; lon: number }[] = [];
-  try {
-    for (let i = 0; i < total; i++) {
-      const idx = idxFor(i);
-      const la = calc(lat, idx, 90, 'Breite') * (def.latHemi === 'S' ? -1 : 1);
-      const lo = calc(lon, idx, 180, 'Länge') * (def.lonHemi === 'W' ? -1 : 1);
-      if (Math.abs(la) > 90 || Math.abs(lo) > 180) throw new FormulaError('Koordinate außerhalb des gültigen Bereichs');
-      points.push({ lat: la, lon: lo });
+    const rangeIdx: Record<string, number> = {};
+    for (const r of ranges) {
+      rangeIdx[r.name] = Math.floor(i / div) % r.combinations;
+      div *= r.combinations;
     }
-  } catch (e) {
-    if (e instanceof MissingVariablesError) return { points: [], neededVars, missing: e.names };
-    return { points: [], neededVars, missing: [], error: (e as Error).message };
+    try {
+      const lookup = ranges.length ? resolveVariables(defs!, rangeIdx).lookup : baseLookup;
+      const la = calc(lat, idx, lookup, 90, 'Breite');
+      const lo = calc(lon, idx, lookup, 180, 'Länge');
+      if (la.value > 90 || lo.value > 180) throw new FormulaError('Koordinate außerhalb des gültigen Bereichs');
+      points.push({
+        lat: la.value * (def.latHemi === 'S' ? -1 : 1),
+        lon: lo.value * (def.lonHemi === 'W' ? -1 : 1),
+        index: i,
+        label: ranges.map((r) => `${r.name}=${asString(lookup(r.name)!)}`).join(', '),
+        padded: la.padded || lo.padded,
+      });
+    } catch (e) {
+      if (e instanceof MissingVariablesError) return { points: [], neededVars, missing: e.names, skipped: 0 };
+      skipped++;
+      firstError ||= (e as Error).message;
+    }
   }
-  return { points, neededVars, missing: [] };
+  if (!points.length) return fail(total > 1 ? `Keine der ${total} Kombinationen ergibt eine gültige Koordinate. ${firstError}` : firstError, neededVars);
+  return { points, neededVars, missing: [], skipped };
+}
+
+/**
+ * Berechnete Wegpunkte an die aktuellen Variablen anpassen (wie c:geo).
+ * keepOnError: Lässt sich die Formel gerade nicht ausrechnen, bleiben die alten Koordinaten stehen.
+ */
+export function recalcWaypoints(own: Waypoint[], defs: CalcCoordDef[], variables: Record<string, string>, keepOnError = false): Waypoint[] {
+  return own.map((w) => {
+    if (!w.calc) return w;
+    const def = defs.find((d) => d.id === w.calc!.defId);
+    if (!def) return w;
+    const p = evaluateCalcCoord(def, variables).points.find((x) => x.index === w.calc!.index);
+    if (p) return { ...w, lat: p.lat, lon: p.lon };
+    return keepOnError ? w : { ...w, lat: null, lon: null };
+  });
 }

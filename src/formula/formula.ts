@@ -9,6 +9,9 @@
  *    Längere Namen mit $Name oder ${Name}.
  *  - Texte in '…' oder "…"
  *  - Leerzeichen zwischen Ausdrücken hängen ebenfalls aneinander: "A B" → "12"
+ *  - Punkt oder Komma zwischen Teilen: "A.(B+1)" → "1.3"
+ *  - Platzhalter _: hält eine Stelle frei, die mit 0 gefüllt wird, "5._A" → 5.08 bzw. 5.12
+ *  - Kommentare: alles zwischen # und # (oder bis zum Ende) wird ignoriert
  *  - Bereiche [:1-3] oder [:1,4,7-9]: liefern mehrere Ergebnisse (jede Kombination)
  *  - Funktionen: siehe FUNCTIONS unten
  */
@@ -144,22 +147,37 @@ function truncRound(name: string, trunc: boolean): Fn {
   };
 }
 
+/** Variablen eines Bereichs wie 'A-C' → ['A', 'B', 'C']; null, wenn der Text kein solcher Bereich ist */
+function letterRange(text: string): string[] | null {
+  const m = text.match(/^\s*([A-Za-z])\s*-\s*([A-Za-z])\s*$/);
+  if (!m) return null;
+  const [from, to] = [m[1].charCodeAt(0), m[2].charCodeAt(0)];
+  const out: string[] = [];
+  for (let c = Math.min(from, to); c <= Math.max(from, to); c++) out.push(String.fromCharCode(c));
+  return out;
+}
+
 /**
- * Für Summe & Co.: Parameter sind Zahlen oder Variablenbereiche als Text,
- * z. B. sum('A-C'; 5) = A + B + C + 5.
+ * Für Summe & Co.: Parameter sind Zahlen oder Bereiche als Text,
+ * z. B. sum('A-C'; 5) = A + B + C + 5 oder sum('1-5') = 15.
  */
 function expandAggregate(args: Value[], ctx: FnCtx): number[] {
   const out: number[] = [];
   for (const a of args) {
-    if (typeof a === 'string' && /^\s*[A-Za-z]\s*-\s*[A-Za-z]\s*$/.test(a)) {
-      const [from, to] = a.split('-').map((x) => x.trim().charCodeAt(0));
+    const letters = typeof a === 'string' ? letterRange(a) : null;
+    const digits = typeof a === 'string' ? a.match(/^\s*(\d+)\s*-\s*(\d+)\s*$/) : null;
+    if (letters) {
       const missing: string[] = [];
-      for (let c = Math.min(from, to); c <= Math.max(from, to); c++) {
-        const v = ctx.vars(String.fromCharCode(c));
-        if (v === undefined) missing.push(String.fromCharCode(c));
+      for (const name of letters) {
+        const v = ctx.vars(name);
+        if (v === undefined) missing.push(name);
         else out.push(asNumber(v));
       }
       if (missing.length) throw new MissingVariablesError(missing);
+    } else if (digits) {
+      const [from, to] = [Number(digits[1]), Number(digits[2])];
+      if (Math.abs(to - from) > 10000) throw new FormulaError('Bereich zu groß');
+      for (let n = Math.min(from, to); n <= Math.max(from, to); n++) out.push(n);
     } else {
       out.push(asNumber(a));
     }
@@ -203,6 +221,7 @@ def(['substring', 'substr', 'sub'], (a) => {
   if (start === 0 || Math.abs(start) > s.length + 1) throw new FormulaError('substring: Startposition ungültig');
   start = start < 0 ? s.length + start : start - 1;
   const len = a.length > 2 ? asNumber(a[2]) : s.length - start;
+  if (len < 0 || start + len > s.length) throw new FormulaError('substring: Länge ungültig');
   return s.substr(start, len);
 });
 def(['chars', 'ch'], (a) => {
@@ -256,6 +275,31 @@ def(['average', 'avg'], (a, c) => {
   return l.reduce((x, y) => x + y, 0) / l.length;
 });
 
+/** Funktionen, deren Text-Parameter Variablenbereiche sein können */
+const AGGREGATES = new Set(['add', 'sum', 'multiply', 'product', 'prod', 'minimum', 'min', 'maximum', 'max', 'count', 'cnt', 'average', 'avg']);
+
+/** Kommentare (# … # oder # bis zum Ende) entfernen, Texte in Anführungszeichen bleiben unberührt */
+export function stripComments(s: string): string {
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === quote) quote = '';
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    } else if (c === '#') {
+      const end = s.indexOf('#', i + 1);
+      out += ' ';
+      if (end < 0) break;
+      i = end;
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 /** Für die Hilfe-Anzeige */
 export const FUNCTION_HELP: { name: string; example: string; text: string }[] = [
   { name: 'cs', example: "cs(1234) → 10", text: 'Quersumme' },
@@ -277,13 +321,19 @@ export const FUNCTION_HELP: { name: string; example: string; text: string }[] = 
   { name: 'sin, cos, tan', example: 'sin(30) → 0.5', text: 'Winkelfunktionen in Grad' },
   { name: 'if', example: 'if(A>5;1;0)', text: 'Wenn-Dann(-Sonst)' },
   { name: '!', example: '5! → 120', text: 'Fakultät' },
-  { name: '[:1-3]', example: '5[:1-3]', text: 'Bereich: liefert mehrere Ergebnisse (51, 52, 53)' },
+  { name: '[:0-9]', example: 'C = [:0-9]', text: 'Unbekannte Ziffer: alle Möglichkeiten durchrechnen, auch [:1,4,7-9]' },
+  { name: '_', example: '5._A → 5.08', text: 'Stelle freihalten: einstellige Werte bekommen eine 0 davor' },
+  { name: '#', example: 'A+2 #Bänke#', text: 'Kommentar, wird nicht mitgerechnet' },
 ];
 
 /* ---------- Parser ---------- */
 
 interface Node {
   eval(vars: VarLookup, rangeIdx: number): Value;
+  /** feste Ziffern oder Texte – füllen vorangehende Platzhalter (_) nicht auf */
+  literal?: boolean;
+  /** Text eines festen Parameters, z. B. 'A-C' */
+  text?: string;
 }
 
 const LETTERS = /[A-Za-z]/;
@@ -432,8 +482,27 @@ class Parser {
   private parseConcatBlock(): Node {
     this.skipWs();
     const nodes: Node[] = [];
+    // pads[i] = Anzahl Platzhalter (_) direkt vor nodes[i]
+    const pads: number[] = [];
+    let pad = 0;
     for (;;) {
       const c = this.ch;
+      while (pads.length < nodes.length) {
+        // Am Anfang und vor einem Punkt haben Platzhalter keine Wirkung
+        pads.push(pads.length === 0 ? 0 : pad);
+        pad = 0;
+      }
+      if (c === '_') {
+        this.pos++;
+        pad++;
+        continue;
+      }
+      if (c === '.' || (c === ',' && nodes.length + pad > 0)) {
+        this.pos++;
+        pad = 0;
+        nodes.push({ eval: () => '.', literal: true });
+        continue;
+      }
       if (c === '[' && this.s[this.pos + 1] === ':') {
         nodes.push(this.parseRange());
       } else if (c === '(' || c === '[') {
@@ -449,7 +518,7 @@ class Parser {
       } else if (c === '$') {
         nodes.push(this.parseExplicitVar());
       } else if (c && LETTERS.test(c)) {
-        nodes.push(this.parseAlpha());
+        nodes.push(...this.parseAlpha());
       } else if (c && DIGITS.test(c)) {
         nodes.push(this.parseNumber());
       } else {
@@ -460,7 +529,24 @@ class Parser {
       throw new FormulaError(this.ch ? `Unerwartetes Zeichen „${this.ch}“ an Stelle ${this.pos + 1}` : 'Formel unvollständig');
     }
     if (nodes.length === 1) return nodes[0];
-    return { eval: (v, r) => concat(nodes.map((n) => n.eval(v, r))) };
+    return {
+      eval: (v, r) => {
+        const missing: string[] = [];
+        const parts = nodes.map((n, i) => {
+          try {
+            const s = asString(n.eval(v, r));
+            if (!pads[i]) return s;
+            return n.literal ? '0'.repeat(pads[i]) + s : s.padStart(pads[i] + 1, '0');
+          } catch (e) {
+            if (!(e instanceof MissingVariablesError)) throw e;
+            missing.push(...e.names);
+            return '';
+          }
+        });
+        if (missing.length) throw new MissingVariablesError([...new Set(missing)]);
+        return concat(parts);
+      },
+    };
   }
 
   private parseNumber(): Node {
@@ -472,17 +558,23 @@ class Parser {
     }
     // Als Text behalten, damit führende Nullen beim Aneinanderhängen erhalten bleiben ("0A")
     const raw = this.s.slice(start, this.pos).replace(',', '.');
-    return { eval: () => raw };
+    return { eval: () => raw, literal: true };
   }
 
   private parseString(quote: string): Node {
     this.pos++;
-    const start = this.pos;
-    while (this.pos < this.s.length && this.ch !== quote) this.pos++;
-    if (this.ch !== quote) throw new FormulaError('Text nicht abgeschlossen (Anführungszeichen fehlt)');
-    const text = this.s.slice(start, this.pos);
-    this.pos++;
-    return { eval: () => text };
+    let text = '';
+    for (;;) {
+      if (this.pos >= this.s.length) throw new FormulaError('Text nicht abgeschlossen (Anführungszeichen fehlt)');
+      if (this.ch === quote) {
+        this.pos++;
+        // Doppeltes Anführungszeichen steht für das Zeichen selbst
+        if (this.ch !== quote) break;
+      }
+      text += this.ch;
+      this.pos++;
+    }
+    return { eval: () => text, text };
   }
 
   private varNode(name: string): Node {
@@ -511,8 +603,8 @@ class Parser {
     return this.varNode(name);
   }
 
-  /** Buchstabenblock: Funktionsname mit "(" oder einzelne Buchstaben-Variablen */
-  private parseAlpha(): Node {
+  /** Buchstabenblock: Funktionsname mit "(" oder einzelne Buchstaben-Variablen (je Buchstabe ein Teil) */
+  private parseAlpha(): Node[] {
     const start = this.pos;
     let end = start;
     while (/[A-Za-z0-9]/.test(this.s[end] ?? '')) end++;
@@ -530,27 +622,24 @@ class Parser {
         } while (this.eat(';'));
         if (!this.eat(')')) throw new FormulaError(`${word}: „;“ oder „)“ erwartet`);
       }
-      return {
-        eval: (v, r) => {
-          const vals = args.map((a) => a.eval(v, r));
-          return fn(vals, { vars: v });
+      if (AGGREGATES.has(word.toLowerCase())) {
+        for (const a of args) for (const n of (a.text && letterRange(a.text)) || []) this.neededVars.add(n);
+      }
+      return [
+        {
+          eval: (v, r) => {
+            const vals = args.map((a) => a.eval(v, r));
+            return fn(vals, { vars: v });
+          },
         },
-      };
+      ];
     }
     // Nur die führenden Buchstaben sind Variablen, je ein Buchstabe = eine Variable
     let letters = start;
     while (LETTERS.test(this.s[letters] ?? '')) letters++;
     const names = this.s.slice(start, letters).split('');
     this.pos = letters;
-    const nodes = names.map((n) => this.varNode(n));
-    if (nodes.length === 1) return nodes[0];
-    return {
-      eval: (v, r) => {
-        const missing = names.filter((n) => v(n) === undefined);
-        if (missing.length) throw new MissingVariablesError(missing);
-        return concat(nodes.map((n) => n.eval(v, r)));
-      },
-    };
+    return names.map((n) => this.varNode(n));
   }
 
   /** [:1-3] oder [:1,4,7-9] */
@@ -563,7 +652,8 @@ class Parser {
     this.pos++;
     const values: number[] = [];
     for (const part of spec.split(',')) {
-      const m = part.trim().match(/^(\d+)\s*(?:-\s*(\d+))?$/);
+      // Großzügig lesen wie c:geo: "2-" gilt als 2, Buchstaben werden übergangen
+      const m = part.match(/(\d+)\s*(?:-\s*(\d+))?/);
       if (!m) throw new FormulaError(`Ungültiger Bereich „${spec}“`);
       const a = Number(m[1]);
       const b = m[2] !== undefined ? Number(m[2]) : a;
@@ -586,8 +676,9 @@ export interface CompiledFormula {
 }
 
 export function compile(expression: string): CompiledFormula {
-  if (!expression.trim()) throw new FormulaError('Leere Formel');
-  const p = new Parser(expression);
+  const source = stripComments(expression);
+  if (!source.trim()) throw new FormulaError('Leere Formel');
+  const p = new Parser(source);
   const node = p.parse();
   return {
     neededVars: [...p.neededVars].sort(),
@@ -603,14 +694,24 @@ export function evaluate(expression: string, vars: Record<string, Value> = {}): 
 
 /* ---------- Variablen, die selbst Formeln sind ---------- */
 
+export interface VariableResult {
+  value?: Value;
+  error?: string;
+  /** > 1: Die Variable enthält einen Bereich ([:0-9]), value ist nur der erste Wert */
+  combinations?: number;
+}
+
 /**
  * Löst Variablen auf, deren Werte wieder Formeln sein dürfen (z. B. C = A+B).
- * Zirkelbezüge werden erkannt. Bereiche in Variablen werden nicht unterstützt
- * (nur in Koordinaten), es zählt dort die erste Kombination.
+ * Zirkelbezüge werden erkannt. Enthält eine Variable einen Bereich ([:0-9]),
+ * bestimmt rangeIdx, welcher Wert gerade gilt (siehe rangeVariables).
  */
-export function resolveVariables(defs: Record<string, string>): {
+export function resolveVariables(
+  defs: Record<string, string>,
+  rangeIdx: Record<string, number> = {},
+): {
   lookup: VarLookup;
-  results: Record<string, { value?: Value; error?: string }>;
+  results: Record<string, VariableResult>;
 } {
   const cache = new Map<string, Value | FormulaError>();
   const visiting = new Set<string>();
@@ -626,7 +727,7 @@ export function resolveVariables(defs: Record<string, string>): {
     if (visiting.has(name)) throw new FormulaError(`Zirkelbezug bei ${name}`);
     visiting.add(name);
     try {
-      const v = compile(raw).evaluate(lookup);
+      const v = compile(raw).evaluate(lookup, rangeIdx[name] ?? 0);
       cache.set(name, v);
       return v;
     } catch (e) {
@@ -638,17 +739,43 @@ export function resolveVariables(defs: Record<string, string>): {
     }
   };
 
-  const results: Record<string, { value?: Value; error?: string }> = {};
+  const results: Record<string, VariableResult> = {};
   for (const name of Object.keys(defs)) {
     if (!defs[name].trim()) {
       results[name] = {};
       continue;
     }
     try {
-      results[name] = { value: lookup(name) };
+      const value = lookup(name)!;
+      const { combinations } = compile(defs[name]);
+      results[name] = combinations > 1 ? { value, combinations } : { value };
     } catch (e) {
       results[name] = { error: (e as Error).message };
     }
   }
   return { lookup, results };
+}
+
+/**
+ * Variablen mit Bereichen ([:0-9]), von denen die genannten Variablen abhängen –
+ * direkt oder über andere Variablen. Reihenfolge: nach Name.
+ */
+export function rangeVariables(defs: Record<string, string>, needed: string[]): { name: string; combinations: number }[] {
+  const seen = new Set<string>();
+  const out: { name: string; combinations: number }[] = [];
+  const visit = (name: string) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const raw = defs[name];
+    if (raw === undefined || !raw.trim()) return;
+    try {
+      const f = compile(raw);
+      if (f.combinations > 1) out.push({ name, combinations: f.combinations });
+      f.neededVars.forEach(visit);
+    } catch {
+      /* Der Fehler wird beim Ausrechnen gemeldet */
+    }
+  };
+  needed.forEach(visit);
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }
