@@ -567,3 +567,16 @@ textarea.field { resize: vertical; min-height: 120px; }
 .photo-hint { font-size: 14px; }
 .img-info { flex: none; max-height: 45%; overflow-y: auto; padding: 4px 16px calc(8px + env(safe-area-inset-bottom)); background: var(--dialog); }
 .map-preview { display: flex; align-items: center; justify-content: space-between; right: 68px; }
+
+/* Offline-Karten */
+.region-frame { position: absolute; z-index: 1; border: 3px solid #1565d8; border-radius: 4px; box-shadow: 0 0 0 200px rgba(0, 0, 0, 0.35); pointer-events: none; }
+.region-bad { border-color: #c8202a; }
+.map-picker .map-wrap { overflow: hidden; }
+.region-form { flex: none; padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
+.region-form p { margin: 0; font-size: 14px; }
+.region-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.region-list li { display: flex; align-items: center; min-height: 64px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.region-list li > svg { flex: none; color: var(--icon); }
+.region-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; font-size: 14px; color: #ffcf8a; }
+.region-source { margin-top: 24px; font-size: 14px; }
+.map-progress { width: 100%; height: 10px; accent-color: var(--accent); }

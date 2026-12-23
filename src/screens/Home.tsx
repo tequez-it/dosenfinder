@@ -55,6 +55,7 @@ export function Home({ go }: Props) {
                 { icon: 'target', label: 'Gehe zu', onClick: () => go({ name: 'goto' }) },
                 { icon: 'puzzle', label: 'Rätsel-Werkzeuge', onClick: () => go({ name: 'tools' }) },
                 { icon: 'import', label: 'Importieren', onClick: () => go({ name: 'import' }) },
+                { icon: 'download', label: 'Offline-Karten', onClick: () => go({ name: 'offline' }) },
                 { icon: 'list', label: 'Listen verwalten', onClick: () => go({ name: 'lists' }) },
                 { icon: 'save', label: 'Sichern / Wiederherstellen', onClick: () => go({ name: 'backup' }) },
                 { icon: 'settings', label: 'Einstellungen', onClick: () => go({ name: 'settings' }) },
@@ -110,7 +111,7 @@ export function Home({ go }: Props) {
           <p>Version {__APP_VERSION__}</p>
           <p>Findet Caches aus GPX-Dateien und Pocket Queries, auch ohne Netz. Alle Daten bleiben auf diesem Gerät.</p>
           <p class="muted">Aufbau und Bedienung nach dem Vorbild von c:geo. Kein Angebot von geocaching.com oder c:geo.</p>
-          <p class="muted">Kartendaten: © OpenStreetMap-Mitwirkende.</p>
+          <p class="muted">Kartendaten: © OpenStreetMap-Mitwirkende. Wander- und Offline-Karte: OpenFreeMap, © OpenMapTiles.</p>
         </Dialog>
       )}
     </div>

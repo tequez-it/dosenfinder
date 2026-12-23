@@ -56,6 +56,17 @@ export default defineConfig({
               matchOptions: { ignoreVary: true },
             },
           },
+          // Angesehene Kacheln der Wanderkarte. Downloads für Offline-Karten landen in einer eigenen
+          // Datenbank und sind am Accept-Header zu erkennen (siehe DOWNLOAD in src/map/offline.ts).
+          {
+            urlPattern: ({ request, url }) => url.hostname === 'tiles.openfreemap.org' && url.pathname.endsWith('.pbf') && !request.headers.get('accept')?.includes('x-protobuf'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'wanderkarte',
+              expiration: { maxEntries: 1500, maxAgeSeconds: 30 * 24 * 60 * 60, purgeOnQuotaError: true },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
           {
             urlPattern: /^https:\/\/tile\.openstreetmap\.org\//,
             handler: 'StaleWhileRevalidate',
