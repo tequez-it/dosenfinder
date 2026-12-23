@@ -9,7 +9,10 @@ import { LogScreen } from './screens/LogScreen';
 import { FieldNotesScreen } from './screens/FieldNotesScreen';
 import { ListsScreen } from './screens/ListsScreen';
 import { GotoScreen } from './screens/GotoScreen';
+import { SearchScreen } from './screens/SearchScreen';
+import { BackupScreen } from './screens/BackupScreen';
 import { Header } from './components/Header';
+import { NavBar } from './components/NavBar';
 import { hashFor, parseHash, type Route } from './routes';
 import { requestCompass } from './hooks/useHeading';
 import { updatePending } from './update';
@@ -31,6 +34,13 @@ function go(r: Route) {
   location.hash = hashFor(r);
 }
 
+/** Aktuelle Seite ersetzen, ohne einen Schritt im Verlauf anzulegen (z. B. anderes Ziel im Kompass) */
+function replace(r: Route) {
+  const h = hashFor(r);
+  trail[trail.length - 1] = h;
+  location.replace(h);
+}
+
 /** Navigation öffnen und dabei (im Tipp, das verlangt iOS) den Kompass freigeben lassen */
 function goNav(r: Route) {
   void requestCompass()?.catch(() => {});
@@ -50,9 +60,10 @@ function back(fallback: Route) {
 // Die Karte (MapLibre, ~1 MB) erst laden, wenn sie gebraucht wird
 type MapProps = {
   target?: { code: string; waypoint?: string };
-  onBack: () => void;
+  onBack?: () => void;
   onDetails: (code: string) => void;
   onNavigate: (code: string, waypoint?: string) => void;
+  onLog: (code: string) => void;
   onImport: () => void;
 };
 let MapScreenCache: ComponentType<MapProps> | null = null;
@@ -95,17 +106,67 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  const active = navFor(route);
+  return (
+    <div class={active === null ? '' : 'with-nav'}>
+      <Screen route={route} />
+      {active !== null && <NavBar active={active} />}
+    </div>
+  );
+}
+
+/** Welcher Punkt der Leiste leuchtet; null = Seite ohne Leiste (Details, Kompass, Formulare – wie in c:geo) */
+function navFor(r: Route): Route['name'] | '' | null {
+  switch (r.name) {
+    case 'home':
+    case 'list':
+    case 'near':
+    case 'search':
+      return r.name;
+    case 'map':
+      return r.code ? null : 'map';
+    case 'results':
+      return 'search';
+    case 'fieldnotes':
+      return '';
+    default:
+      return null;
+  }
+}
+
+function Screen({ route }: { route: Route }) {
+  const list = {
+    onImport: () => go({ name: 'import' }),
+    onMap: () => go({ name: 'map' }),
+    onFieldNotes: () => go({ name: 'fieldnotes' }),
+  };
   switch (route.name) {
     case 'list':
-      return <CacheList onBack={() => back({ name: 'home' })} onImport={() => go({ name: 'import' })} />;
+      return <CacheList key="list" mode={{ kind: 'list' }} {...list} />;
+    case 'near':
+      return <CacheList key="near" mode={{ kind: 'near' }} {...list} />;
+    case 'results':
+      return (
+        <CacheList
+          key={`${route.kind}/${route.q}`}
+          mode={{ kind: 'results', result: route.kind, q: route.q }}
+          onBack={() => back({ name: 'search' })}
+          {...list}
+        />
+      );
+    case 'search':
+      return <SearchScreen go={go} />;
+    case 'backup':
+      return <BackupScreen onBack={() => back({ name: 'home' })} />;
     case 'map':
       return (
         <LazyMap
           key={`${route.code ?? ''}/${route.waypoint ?? ''}`}
           target={route.code ? { code: route.code, waypoint: route.waypoint } : undefined}
-          onBack={() => back(route.code ? { name: 'cache', code: route.code } : { name: 'home' })}
+          onBack={route.code ? () => back({ name: 'cache', code: route.code! }) : undefined}
           onDetails={(code) => go({ name: 'cache', code })}
           onNavigate={(code, waypoint) => goNav({ name: 'nav', code, waypoint })}
+          onLog={(code) => go({ name: 'log', code })}
           onImport={() => go({ name: 'import' })}
         />
       );
@@ -140,17 +201,11 @@ export function App() {
           waypoint={route.waypoint}
           onBack={() => back({ name: 'cache', code: route.code })}
           onShowMap={() => go({ name: 'map', code: route.code, waypoint: route.waypoint })}
+          onLog={() => go({ name: 'log', code: route.code })}
+          onSelectTarget={(waypoint) => replace({ name: 'nav', code: route.code, waypoint })}
         />
       );
     default:
-      return (
-        <Home
-          onList={() => go({ name: 'list' })}
-          onMap={() => go({ name: 'map' })}
-          onFieldNotes={() => go({ name: 'fieldnotes' })}
-          onGoto={() => go({ name: 'goto' })}
-          onImport={() => go({ name: 'import' })}
-        />
-      );
+      return <Home go={go} />;
   }
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
-import { getLists, getMemberships } from '../db';
+import { getCacheCodes, getLists, getMemberships } from '../db';
 import type { CacheListInfo } from '../types';
 
 const KEY = 'dosenfinder.activeList';
@@ -32,8 +32,10 @@ export function useLists(): ListsState {
   const [active, setActiveState] = useState(loadActive);
 
   const reload = useCallback(async () => {
-    const [l, m] = await Promise.all([getLists(), getMemberships()]);
+    const [l, m, codes] = await Promise.all([getLists(), getMemberships(), getCacheCodes()]);
     setLists(l);
+    // Gelöschte Caches behalten ihre Zuordnung, zählen aber nicht mit
+    for (const code of m.keys()) if (!codes.has(code)) m.delete(code);
     setMemberships(m);
     // Gelöschte Liste nicht weiter als aktiv führen
     setActiveState((a) => {
@@ -70,4 +72,15 @@ export function useLists(): ListsState {
   };
 
   return { lists, memberships, active, setActive, reload, inActive, countFor };
+}
+
+/** Nur die gewählte Liste merken, z. B. für einen Link auf eine Liste. */
+export function useSetActiveList(): (id: string) => void {
+  return (id) => {
+    try {
+      localStorage.setItem(KEY, id);
+    } catch {
+      /* ignorieren */
+    }
+  };
 }

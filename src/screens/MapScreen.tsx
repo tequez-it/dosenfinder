@@ -4,28 +4,38 @@ import type { GeoJSONSource, Map as MLMap, MapMouseEvent, PointLike } from 'mapl
 import type { FeatureCollection } from 'geojson';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { getAllSummaries, getWaypoints } from '../db';
-import { bearing, cardinal, distance, formatDistance, formatRating } from '../geo';
-import { formatCoords } from '../format';
+import { getAllFieldNotes, getAllSummaries, getDetails, getUserData, getWaypoints, saveNote } from '../db';
+import { distance, formatDistance, formatRating } from '../geo';
+import { formatCoordsDot, formatDate } from '../format';
 import { isDefault, loadFilters, matches, saveFilters, type Filters } from '../filters';
 import { usePosition } from '../hooks/usePosition';
-import { Header } from '../components/Header';
-import { TypeIcon, TYPE_STYLE } from '../components/TypeIcon';
+import { Header, IconButton } from '../components/Header';
+import { MenuButton } from '../components/Menu';
+import { Dialog } from '../components/Dialog';
+import { Stars } from '../components/Stars';
+import { TypeIcon } from '../components/TypeIcon';
 import { FilterPanel } from '../components/FilterPanel';
-import { ListPicker } from '../components/ListPicker';
+import { Icon } from '../icons/Icon';
+import { TYPE_STYLE } from '../icons/shapes';
 import { useLists } from '../hooks/useLists';
-import { createIcon, iconName, ICON_SIZE } from '../map/icons';
+import { createIcon, createRing, ICON_STATES, iconName, type IconState } from '../map/icons';
 import { getLastView, OSM_STYLE, setLastView } from '../map/mapView';
-import { CACHE_TYPE_LABELS, type CacheSummary, type CacheType, type Waypoint } from '../types';
+import { markFor, statusText } from '../marks';
+import type { FieldNote } from '../fieldnotes';
+import { appleMapsUrl } from './CacheDetail';
+import { ListTitle } from './CacheList';
+import { CACHE_TYPE_LABELS, sizeName, typeDisplayName, type CacheSummary, type CacheType, type Waypoint } from '../types';
 
 maplibregl.setWorkerUrl(workerUrl);
 
 interface Props {
   /** Ziel: Karte darauf ausrichten und Linie vom eigenen Standort zeichnen */
   target?: { code: string; waypoint?: string };
-  onBack: () => void;
+  /** fehlt, wenn die Karte über die Leiste unten geöffnet wurde */
+  onBack?: () => void;
   onDetails: (code: string) => void;
   onNavigate: (code: string, waypoint?: string) => void;
+  onLog: (code: string) => void;
   onImport: () => void;
 }
 
@@ -44,7 +54,12 @@ const SYMBOL_MIN_ZOOM = 12.5;
 
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
 
-function cachesToGeoJSON(caches: CacheSummary[]): FeatureCollection {
+const stateOf = (c: CacheSummary, note?: FieldNote): IconState => {
+  const m = markFor(c, note);
+  return c.found ? 'found' : m === 'log' || m === 'dnf' ? m : 'open';
+};
+
+function cachesToGeoJSON(caches: CacheSummary[], notes: Map<string, FieldNote>): FeatureCollection {
   return {
     type: 'FeatureCollection',
     features: caches.map((c) => ({
@@ -52,7 +67,7 @@ function cachesToGeoJSON(caches: CacheSummary[]): FeatureCollection {
       geometry: { type: 'Point', coordinates: [c.lon, c.lat] },
       properties: {
         code: c.code,
-        icon: iconName(c.type, c.found),
+        icon: iconName(c.type, stateOf(c, notes.get(c.code))),
         color: TYPE_STYLE[c.type].color,
         found: c.found,
         dimmed: !c.available || c.archived,
@@ -63,11 +78,13 @@ function cachesToGeoJSON(caches: CacheSummary[]): FeatureCollection {
   };
 }
 
-export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: Props) {
+export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImport }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MLMap | null>(null);
+  const sheet = useRef<HTMLElement>(null);
   const [mapReady, setMapReady] = useState(false);
   const [caches, setCaches] = useState<CacheSummary[] | null>(null);
+  const [notes, setNotes] = useState<Map<string, FieldNote>>(new Map());
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [showFilters, setShowFilters] = useState(false);
   const [selected, setSelected] = useState<string | null>(target?.code ?? null);
@@ -81,6 +98,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
   const listsState = useLists();
 
   useEffect(() => {
+    getAllFieldNotes().then((n) => setNotes(new Map(n.map((x) => [x.code, x])))).catch(() => {});
     getAllSummaries().then(setCaches).catch(() => setCaches([]));
     const on = () => setOnline(true);
     const off = () => setOnline(false);
@@ -122,10 +140,9 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
     map.on('load', () => {
       const ratio = window.devicePixelRatio || 1;
       for (const t of Object.keys(CACHE_TYPE_LABELS) as CacheType[]) {
-        for (const found of [false, true]) {
-          map.addImage(iconName(t, found), createIcon(t, found, ratio), { pixelRatio: ratio });
-        }
+        for (const s of ICON_STATES) map.addImage(iconName(t, s), createIcon(t, s, ratio), { pixelRatio: ratio });
       }
+      map.addImage('ring', createRing(ratio), { pixelRatio: ratio });
 
       map.addSource('caches', { type: 'geojson', data: EMPTY });
       // Weit herausgezoomt: kleine farbige Punkte, sonst überdecken sich hunderte Symbole
@@ -150,6 +167,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
         minzoom: SYMBOL_MIN_ZOOM,
         layout: {
           'icon-image': ['get', 'icon'],
+          'icon-anchor': 'bottom',
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
           'symbol-sort-key': ['get', 'sort'],
@@ -184,14 +202,15 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
       map.addSource('selected', { type: 'geojson', data: EMPTY });
       map.addLayer({
         id: 'selected',
-        type: 'circle',
+        type: 'symbol',
         source: 'selected',
-        paint: {
-          'circle-radius': ICON_SIZE / 2 + 4,
-          'circle-color': 'rgba(0,0,0,0)',
-          'circle-stroke-color': '#f39200',
-          'circle-stroke-width': 3,
-        },
+        layout: { 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true },
+      });
+      map.addLayer({
+        id: 'selected-ring',
+        type: 'symbol',
+        source: 'selected',
+        layout: { 'icon-image': 'ring', 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true },
       });
 
       map.addSource('me', { type: 'geojson', data: EMPTY });
@@ -210,8 +229,8 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
       map.on('click', (e: MapMouseEvent) => {
         // Etwas Toleranz um den Fingertipp herum
         const box: [PointLike, PointLike] = [
-          [e.point.x - 12, e.point.y - 12],
-          [e.point.x + 12, e.point.y + 12],
+          [e.point.x - 8, e.point.y - 8],
+          [e.point.x + 8, e.point.y + 8],
         ];
         const wp = map.queryRenderedFeatures(box, { layers: ['waypoints'] })[0];
         if (wp) {
@@ -247,8 +266,8 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || caches === null) return;
-    (map.getSource('caches') as GeoJSONSource).setData(cachesToGeoJSON(visible));
-  }, [mapReady, visible, caches]);
+    (map.getSource('caches') as GeoJSONSource).setData(cachesToGeoJSON(visible, notes));
+  }, [mapReady, visible, caches, notes]);
 
   // Beim ersten Öffnen auf alle Caches zoomen (ohne Ziel)
   const fitted = useRef(!!target || getLastView() !== null);
@@ -313,12 +332,15 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
     const map = mapRef.current;
     if (!map || !mapReady || !targetPoint || centered.current) return;
     centered.current = true;
+    // Der Teil unter dem Cache-Fenster zählt nicht als sichtbar
+    const covered = sheet.current?.clientHeight ?? 0;
     if (pos && distance(pos, targetPoint) < 20000) {
       const b = new maplibregl.LngLatBounds([pos.lon, pos.lat], [pos.lon, pos.lat]);
       b.extend([targetPoint.lon, targetPoint.lat]);
-      map.fitBounds(b, { padding: 80, maxZoom: 17, duration: 0 });
+      map.fitBounds(b, { padding: { top: 80, left: 50, right: 50, bottom: 50 + covered }, maxZoom: 17, duration: 0 });
     } else {
       map.jumpTo({ center: [targetPoint.lon, targetPoint.lat], zoom: 16 });
+      map.panBy([0, covered / 2], { duration: 0 });
     }
   }, [mapReady, targetPoint?.lat, targetPoint?.lon, !!pos]);
 
@@ -343,9 +365,29 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
     const map = mapRef.current;
     if (!map || !mapReady) return;
     (map.getSource('selected') as GeoJSONSource).setData(
-      selectedCache ? point(selectedCache.lon, selectedCache.lat) : EMPTY,
+      selectedCache
+        ? {
+            type: 'FeatureCollection',
+            features: [
+              {
+                type: 'Feature',
+                geometry: { type: 'Point', coordinates: [selectedCache.lon, selectedCache.lat] },
+                properties: { icon: iconName(selectedCache.type, stateOf(selectedCache, notes.get(selectedCache.code))) },
+              },
+            ],
+          }
+        : EMPTY,
     );
-  }, [mapReady, selectedCache]);
+  }, [mapReady, selectedCache, notes]);
+
+  // Verdeckt das Cache-Fenster den gewählten Cache, rückt die Karte nach
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !selectedCache || !sheet.current) return;
+    const p = map.project([selectedCache.lon, selectedCache.lat]);
+    const free = map.getContainer().clientHeight - sheet.current.clientHeight;
+    if (p.y > free - 10 || p.y < 60) map.easeTo({ center: [selectedCache.lon, selectedCache.lat], offset: [0, (free - map.getContainer().clientHeight) / 2], duration: 300 });
+  }, [mapReady, selectedCache?.code]);
 
   const centerOnMe = () => {
     const map = mapRef.current;
@@ -367,26 +409,20 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
   };
 
   const total = caches?.length ?? 0;
-  const subtitle = caches === null ? 'Lade …' : visible.length === total ? `${total} Caches` : `${visible.length} von ${total} Caches`;
+  const inList = (caches ?? []).filter((c) => listsState.inActive(c.code)).length;
+  const subtitle = caches === null ? 'Lade …' : visible.length === inList ? `${visible.length} Caches` : `${visible.length} von ${inList} Caches`;
+  const zoom = (by: number) => mapRef.current?.easeTo({ zoom: mapRef.current.getZoom() + by, duration: 200 });
 
   return (
-    <div class="screen map-screen">
+    <div class={`screen map-screen ${onBack ? '' : 'map-with-nav'}`}>
       <Header
-        title={target ? 'Karte – Ziel' : 'Karte'}
-        subtitle={targetPoint ? targetPoint.title : subtitle}
+        title={target ? (targetPoint?.title ?? 'Karte') : listsState.lists.length ? <ListTitle state={listsState} total={total} all="Karte" /> : 'Karte'}
+        subtitle={target ? (targetPoint && pos ? formatDistance(distance(pos, targetPoint)) : undefined) : subtitle}
+        icon={targetCache ? <TypeIcon type={targetCache.type} found={targetCache.found} size={28} /> : undefined}
         onBack={onBack}
         actions={
           total > 0 && (
-            <button
-              class={`icon-btn ${!isDefault(filters) || listsState.active ? 'icon-btn-active' : ''}`}
-              onClick={() => setShowFilters(!showFilters)}
-              aria-label="Filter"
-              aria-expanded={showFilters}
-            >
-              <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3 5h18l-7 8.5V20l-4-2v-4.5z" fill="currentColor" />
-              </svg>
-            </button>
+            <IconButton icon="filter" label="Filter" active={!isDefault(filters)} onClick={() => setShowFilters(!showFilters)} />
           )
         }
       />
@@ -396,16 +432,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
 
         {showFilters && (
           <div class="map-overlay-top">
-            <div class="map-list-picker">
-              <ListPicker state={listsState} total={total} />
-            </div>
             <FilterPanel filters={filters} availableTypes={availableTypes} onChange={updateFilters} />
-          </div>
-        )}
-
-        {targetPoint && pos && !showFilters && (
-          <div class="map-banner map-target">
-            Ziel: <b>{formatDistance(distance(pos, targetPoint))}</b> {cardinal(bearing(pos, targetPoint))}
           </div>
         )}
 
@@ -418,61 +445,159 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onImport }: P
           </div>
         )}
 
-        {/* Knopf sitzt über dem Cache-Fenster, damit er immer erreichbar ist */}
         <div class="map-bottom">
-        <button class={`map-locate ${follow ? 'map-locate-on' : ''}`} aria-pressed={follow} onClick={centerOnMe} disabled={!pos} aria-label="Auf meinen Standort zentrieren">
-          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="4" fill="currentColor" />
-            <path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-            <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2" />
-          </svg>
-        </button>
-
-        {activeWp && selectedCache && (
-          <div class="map-sheet">
-            <div class="map-sheet-head">
-              <div class="wp-dot" />
-              <div class="cache-main">
-                <div class="cache-name">{activeWp.name}</div>
-                <div class="cache-meta">
-                  {activeWp.type} · {selectedCache.name}
-                </div>
-                {activeWp.lat !== null && activeWp.lon !== null && (
-                  <div class="cache-meta">{formatCoords(activeWp.lat, activeWp.lon)}</div>
-                )}
+          {!selectedCache && (
+            <div class="map-controls">
+              <button class={`map-btn ${follow ? 'map-btn-on' : ''}`} aria-pressed={follow} onClick={centerOnMe} disabled={!pos} aria-label="Zentriere meine Position">
+                <Icon name="locate" />
+              </button>
+              <div class="map-btn-group">
+                <button class="map-btn" onClick={() => zoom(1)} aria-label="Vergrößern"><Icon name="plus" /></button>
+                <button class="map-btn" onClick={() => zoom(-1)} aria-label="Verkleinern"><Icon name="minus" /></button>
               </div>
-              {pos && activeWp.lat !== null && activeWp.lon !== null && (
-                <div class="cache-dist">{formatDistance(distance(pos, { lat: activeWp.lat, lon: activeWp.lon }))}</div>
-              )}
             </div>
-            <div class="map-sheet-actions">
-              <button class="secondary-btn" onClick={() => onDetails(selectedCache.code)}>Cache</button>
-              <button class="primary-btn" onClick={() => onNavigate(selectedCache.code, activeWp.code)}>Navigieren</button>
-            </div>
-          </div>
-        )}
-
-        {selectedCache && !activeWp && (
-          <div class="map-sheet">
-            <div class="map-sheet-head">
-              <TypeIcon type={selectedCache.type} found={selectedCache.found} dimmed={!selectedCache.available || selectedCache.archived} />
-              <div class="cache-main">
-                <div class={`cache-name ${selectedCache.archived ? 'archived' : ''}`}>{selectedCache.name}</div>
-                <div class="cache-meta">
-                  {selectedCache.code} · D {formatRating(selectedCache.difficulty)} · T {formatRating(selectedCache.terrain)}
-                  {selectedCache.container && ` · ${selectedCache.container}`}
-                </div>
-              </div>
-              {pos && <div class="cache-dist">{formatDistance(distance(pos, selectedCache))}</div>}
-            </div>
-            <div class="map-sheet-actions">
-              <button class="secondary-btn" onClick={() => onDetails(selectedCache.code)}>Details</button>
-              <button class="primary-btn" onClick={() => onNavigate(selectedCache.code)}>Navigieren</button>
-            </div>
-          </div>
-        )}
+          )}
+          {selectedCache && (
+            <CacheSheet
+              sheetRef={sheet}
+              cache={selectedCache}
+              note={notes.get(selectedCache.code)}
+              waypoint={activeWp}
+              pos={pos}
+              onClose={() => {
+                setSelected(null);
+                setSelectedWp(null);
+              }}
+              onDetails={() => onDetails(selectedCache.code)}
+              onNavigate={() => onNavigate(selectedCache.code, activeWp?.code)}
+              onLog={() => onLog(selectedCache.code)}
+            />
+          )}
         </div>
       </div>
     </div>
+  );
+}
+
+interface SheetProps {
+  sheetRef: { current: HTMLElement | null };
+  cache: CacheSummary;
+  note?: FieldNote;
+  waypoint: Waypoint | null;
+  pos: { lat: number; lon: number } | null;
+  onClose: () => void;
+  onDetails: () => void;
+  onNavigate: () => void;
+  onLog: () => void;
+}
+
+/** Fenster zum angetippten Cache (oder Wegpunkt), aufgebaut wie in c:geo. */
+function CacheSheet({ sheetRef, cache: c, note, waypoint: w, pos, onClose, onDetails, onNavigate, onLog }: SheetProps) {
+  const [hint, setHint] = useState('');
+  const [userNote, setUserNote] = useState('');
+  const [showHint, setShowHint] = useState(false);
+  const [editNote, setEditNote] = useState<string | null>(null);
+  const touchY = useRef<number | null>(null);
+  useEffect(() => {
+    setShowHint(false);
+    Promise.all([getDetails(c.code), getUserData(c.code)])
+      .then(([d, u]) => {
+        setHint(d?.hint ?? '');
+        setUserNote(u.note);
+      })
+      .catch(() => {});
+  }, [c.code]);
+
+  const at = w && w.lat !== null && w.lon !== null ? { lat: w.lat, lon: w.lon } : c;
+  const status = statusText(c, note, formatDate);
+  return (
+    <section
+      ref={sheetRef}
+      class="map-sheet"
+      aria-label="Cache-Fenster"
+      onTouchStart={(e) => (touchY.current = e.touches[0].clientY)}
+      onTouchEnd={(e) => {
+        // Nach unten wischen schließt, nach oben öffnet die Details
+        const dy = e.changedTouches[0].clientY - (touchY.current ?? e.changedTouches[0].clientY);
+        if (dy > 60) onClose();
+        else if (dy < -60) onDetails();
+      }}
+    >
+      <div class="map-sheet-bar" style={{ background: c.archived || !c.available ? '#5a5a5a' : TYPE_STYLE[c.type].color }}>
+        <button class="map-sheet-grip" onClick={onClose} aria-label="Fenster schließen"><span /></button>
+        <div class="map-sheet-tools">
+          <TypeIcon type={c.type} found={c.found} size={34} ring />
+          <span class="map-sheet-code">{w ? w.code : c.code}</span>
+          <IconButton icon="compass" label="Kompass" onClick={onNavigate} />
+          <MenuButton
+            icon="nav"
+            label="Navigieren"
+            items={[
+              { icon: 'compass', label: 'Kompass', onClick: onNavigate },
+              { icon: 'extern', label: 'Apple Karten', href: appleMapsUrl(at.lat, at.lon, w?.name ?? c.name) },
+            ]}
+          />
+          <IconButton icon="pen" label="Besuch loggen" onClick={onLog} />
+          <IconButton icon="close" label="Schließen" onClick={onClose} />
+        </div>
+      </div>
+      <div class="map-sheet-body">
+        <h2 class={c.archived || !c.available ? 'disabled' : ''}>{w ? w.name : c.name}</h2>
+        <dl class="info">
+          {w ? (
+            <>
+              <dt>Wegpunkt</dt>
+              <dd>{w.own ? (w.calc ? 'Berechnet' : 'Eigener') : w.type}</dd>
+              <dt>Cache</dt>
+              <dd>{c.name}</dd>
+            </>
+          ) : (
+            <>
+              <dt>Typ</dt>
+              <dd>{typeDisplayName(c.typeLabel, c.type)}{c.container && ` (${sizeName(c.container)})`}</dd>
+              {status && <><dt>Status</dt><dd>{status}</dd></>}
+              <dt>D / T</dt>
+              <dd class="info-dt">
+                {formatRating(c.difficulty)} <Stars value={c.difficulty} size={15} />
+                <span class="gap" />
+                {formatRating(c.terrain)} <Stars value={c.terrain} size={15} />
+              </dd>
+            </>
+          )}
+          {pos && <><dt>Entfernung</dt><dd>{formatDistance(distance(pos, at))}</dd></>}
+          <dt>Koordinaten</dt>
+          <dd>{formatCoordsDot(at.lat, at.lon)}</dd>
+        </dl>
+        {showHint && <p class="map-sheet-hint">{hint}</p>}
+        <div class="map-sheet-actions">
+          <button class="more-btn" onClick={onDetails}>Mehr Details</button>
+          <button class="square-btn" onClick={() => setEditNote(userNote)} aria-label="Persönliche Notiz bearbeiten"><Icon name="note" /></button>
+          {hint && <button class="square-btn" onClick={() => setShowHint(!showHint)} aria-pressed={showHint} aria-label="Hinweis"><Icon name="hint" /></button>}
+        </div>
+      </div>
+      {editNote !== null && (
+        <Dialog
+          title="Persönliche Notiz"
+          onClose={() => setEditNote(null)}
+          actions={
+            <>
+              <button class="text-btn" onClick={() => setEditNote(null)}>Abbrechen</button>
+              <button
+                class="text-btn"
+                onClick={async () => {
+                  await saveNote(c.code, editNote);
+                  setUserNote(editNote);
+                  setEditNote(null);
+                }}
+              >
+                Speichern
+              </button>
+            </>
+          }
+        >
+          <textarea class="field" rows={6} value={editNote} onInput={(e) => setEditNote((e.target as HTMLTextAreaElement).value)} aria-label="Persönliche Notiz" />
+        </Dialog>
+      )}
+    </section>
   );
 }

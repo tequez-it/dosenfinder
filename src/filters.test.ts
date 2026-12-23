@@ -24,11 +24,13 @@ describe('filters', () => {
   });
 });
 
-import { typeDisplayName } from './types';
+import { sizeName, typeDisplayName } from './types';
 describe('Typ-Anzeigename', () => {
   it('alte GPX-Namen werden übersetzt', () => {
     expect(typeDisplayName('Unknown Cache', 'mystery')).toBe('Mystery-Cache');
     expect(typeDisplayName('Cache In Trash Out Event', 'event')).toBe('CITO-Event');
+    expect(sizeName('Other')).toBe('Sonstige');
+    expect(sizeName('Micro')).toBe('Micro');
     expect(typeDisplayName('', 'multi')).toBe('Multi');
     expect(typeDisplayName('Irgendwas Neues', 'other')).toBe('Irgendwas Neues');
   });

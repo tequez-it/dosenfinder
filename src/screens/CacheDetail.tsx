@@ -1,18 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { deleteOwnWaypoint, getDetails, getFieldNote, getLists, getSummary, getUserData, saveNote, saveOwnWaypoint, setCacheLists, setCorrectedCoords, setFound, setWaypointCoords } from '../db';
-import { attributeName } from '../attributes';
+import {
+  createList, deleteCaches, deleteOwnWaypoint, getDetails, getFieldNote, getLists, getSummary, getUserData, saveNote,
+  saveOwnWaypoint, setCacheLists, setCorrectedCoords, setFoundState, setWaypointCoords, type FoundState,
+} from '../db';
+import { AttributeIcon, attributeLabel } from '../components/AttributeIcon';
 import { CoordsEditor } from '../components/CoordsEditor';
+import { Confirm, Dialog } from '../components/Dialog';
+import { Header, IconButton } from '../components/Header';
+import { MenuButton } from '../components/Menu';
+import { Stars } from '../components/Stars';
+import { TypeIcon } from '../components/TypeIcon';
 import { VariablesTab } from './VariablesTab';
+import { Icon } from '../icons/Icon';
 import { findCheckers, findCoordsInText, htmlToText } from '../tools';
 import { FIELD_NOTE_TYPES, type FieldNote } from '../fieldnotes';
-import { bearing, cardinal, distance, formatDistance, formatRating, type LatLon } from '../geo';
-import { formatCoords, formatDate, rot13 } from '../format';
+import { buildGpx } from '../gpx/export';
+import { shareOrDownload } from '../share';
+import { distance, formatDistance, formatRating, type LatLon } from '../geo';
+import { formatAgo, formatCoords, formatCoordsDot, formatDate, rot13 } from '../format';
+import { statusText } from '../marks';
+import { hashFor } from '../routes';
 import { sanitizeHtml } from '../sanitize';
-import { allWaypoints as mergeWaypoints } from '../waypoints';
+import { allWaypoints as mergeWaypoints, listingWaypoints } from '../waypoints';
 import { usePosition } from '../hooks/usePosition';
-import { Header } from '../components/Header';
-import { TypeIcon } from '../components/TypeIcon';
-import { typeDisplayName, type CacheDetails, type CacheListInfo, type CacheLog, type CacheSummary, type UserData, type Waypoint } from '../types';
+import { useSetActiveList } from '../hooks/useLists';
+import { sizeName, typeDisplayName, type CacheDetails, type CacheListInfo, type CacheLog, type CacheSummary, type UserData, type Waypoint } from '../types';
 
 interface Props {
   code: string;
@@ -31,9 +43,15 @@ type Loaded = { summary: CacheSummary; details: CacheDetails | undefined; note: 
 /** Zuletzt gewählter Reiter – bleibt beim Wechsel Details ↔ Navigation erhalten */
 let lastTab: { code: string; tab: Tab } | null = null;
 
+export function appleMapsUrl(lat: number, lon: number, name: string): string {
+  return `https://maps.apple.com/?daddr=${lat},${lon}&q=${encodeURIComponent(name)}`;
+}
+
 export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Props) {
   const [data, setData] = useState<Loaded>(null);
   const [tab, setTabState] = useState<Tab>(() => (lastTab?.code === code ? lastTab.tab : 'details'));
+  const [dialog, setDialog] = useState<'coords' | 'lists' | 'delete' | 'note' | null>(null);
+  const [newWaypoint, setNewWaypoint] = useState(0);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const tabsRef = useRef<HTMLElement>(null);
   // Gewählten Reiter sichtbar halten, wenn die Leiste breiter als der Bildschirm ist
@@ -70,6 +88,7 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
   const { summary: c, details: d, note, user } = data;
   const allWaypoints = mergeWaypoints(d, user);
   const pos = position.status === 'ok' ? position.pos : null;
+  const web = d?.url && /^https?:\/\//i.test(d.url) ? d.url : '';
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'details', label: 'Details' },
@@ -78,6 +97,26 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
     { id: 'waypoints', label: `Wegpunkte${allWaypoints.length ? ` (${allWaypoints.length})` : ''}` },
     { id: 'variables', label: `Variablen${Object.keys(user.variables ?? {}).length ? ` (${Object.keys(user.variables ?? {}).length})` : ''}` },
   ];
+
+  const setState = async (s: FoundState) => {
+    await setFoundState(c.code, s);
+    await reload();
+  };
+  const shareCache = async () => {
+    const text = `${c.name} (${c.code})`;
+    try {
+      if (navigator.share) await navigator.share(web ? { title: text, url: web } : { text });
+      else await navigator.clipboard.writeText(web || text);
+    } catch {
+      /* abgebrochen */
+    }
+  };
+  const exportGpx = () =>
+    shareOrDownload(
+      buildGpx([{ summary: c, details: d && { ...d, waypoints: listingWaypoints(d, user) }, ownWaypoints: user.ownWaypoints }]),
+      `${c.code}.gpx`,
+      'application/gpx+xml',
+    );
 
   // Wischen nach links/rechts wechselt den Reiter – wie in c:geo
   const onTouchStart = (e: TouchEvent) => {
@@ -103,16 +142,56 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
     <div class="screen">
       <Header
         title={c.name}
-        subtitle={c.code}
+        icon={<TypeIcon type={c.type} found={c.found} dimmed={!c.available || c.archived} size={28} />}
         onBack={onBack}
         actions={
           <>
-            <button class="icon-btn" onClick={() => onShowMap()} aria-label="Auf Karte zeigen">
-              <MapIcon />
-            </button>
-            <button class="icon-btn" onClick={() => onNavigate()} aria-label="Zum Cache navigieren">
-              <NavIcon />
-            </button>
+            <IconButton icon="compass" label="Kompass" onClick={() => onNavigate()} />
+            <MenuButton
+              icon="nav"
+              label="Navigieren"
+              items={[
+                { icon: 'compass', label: 'Kompass', onClick: () => onNavigate() },
+                { icon: 'map', label: 'Karte', onClick: () => onShowMap() },
+                { icon: 'extern', label: 'Apple Karten', href: appleMapsUrl(c.lat, c.lon, c.name) },
+              ]}
+            />
+            <IconButton icon="pen" label="Besuch loggen" onClick={onLog} active={!!note && !note.exported} />
+            <MenuButton
+              items={[
+                !c.found && { icon: 'found', label: 'Als gefunden setzen', onClick: () => void setState('found') },
+                !c.dnf && { icon: 'dnf', label: 'Als nicht gefunden setzen', onClick: () => void setState('dnf') },
+                (c.found || c.dnf) && { icon: 'reset', label: 'Fundstatus zurücksetzen', onClick: () => void setState('none') },
+                { icon: 'note', label: 'Persönliche Notiz bearbeiten', onClick: () => setDialog('note') },
+                { icon: 'coords', label: 'Koordinaten festlegen', onClick: () => setDialog('coords') },
+                c.corrected && {
+                  icon: 'reset',
+                  label: 'Koordinaten zurücksetzen',
+                  onClick: async () => {
+                    await setCorrectedCoords(c.code, null);
+                    await reload();
+                  },
+                },
+                !!web && { icon: 'extern', label: 'Im Browser öffnen', href: web },
+                {
+                  icon: 'flag',
+                  label: 'Wegpunkt hinzufügen',
+                  onClick: () => {
+                    setTab('waypoints');
+                    setNewWaypoint((n) => n + 1);
+                  },
+                },
+                {
+                  icon: 'share',
+                  label: 'Teilen / Exportieren',
+                  items: [
+                    { icon: 'share', label: 'Cache teilen', onClick: () => void shareCache() },
+                    { icon: 'share', label: 'GPX exportieren', onClick: () => void exportGpx() },
+                  ],
+                },
+                { icon: 'near', label: 'Caches im Umkreis', onClick: () => (location.hash = hashFor({ name: 'results', kind: 'umkreis', q: c.code })) },
+              ]}
+            />
           </>
         }
       />
@@ -125,17 +204,68 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
         ))}
       </nav>
 
-      <div class="tab-body" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+      <main class="tab-body" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
         {tab === 'details' && (
-          <DetailsTab c={c} d={d} note={note} user={user} pos={pos} onNavigate={onNavigate} onLog={onLog} onShowMap={onShowMap} onChanged={reload} />
+          <DetailsTab c={c} d={d} note={note} user={user} pos={pos} onEditLists={() => setDialog('lists')} onDelete={() => setDialog('delete')} />
         )}
-        {tab === 'description' && <DescriptionTab d={d} />}
-        {tab === 'logs' && <LogsTab d={d} />}
+        {tab === 'description' && <DescriptionTab c={c} d={d} user={user} onEditNote={() => setDialog('note')} />}
+        {tab === 'logs' && <LogsTab d={d} note={note} onLog={onLog} />}
         {tab === 'variables' && <VariablesTab c={c} user={user} pos={pos} onChanged={reload} onNavigate={onNavigate} />}
         {tab === 'waypoints' && (
-          <WaypointsTab c={c} d={d} waypoints={allWaypoints} pos={pos} onNavigate={onNavigate} onShowMap={onShowMap} onChanged={reload} />
+          <WaypointsTab
+            key={newWaypoint}
+            startNew={newWaypoint > 0}
+            c={c}
+            d={d}
+            waypoints={allWaypoints}
+            pos={pos}
+            onNavigate={onNavigate}
+            onShowMap={onShowMap}
+            onChanged={reload}
+          />
         )}
-      </div>
+      </main>
+
+      {dialog === 'coords' && (
+        <Dialog title="Koordinaten festlegen" onClose={() => setDialog(null)}>
+          <CoordsEditor
+            initial={{ lat: c.lat, lon: c.lon }}
+            base={user.original ?? { lat: c.lat, lon: c.lon }}
+            baseLabel="Listing-Koordinaten"
+            pos={pos}
+            onCancel={() => setDialog(null)}
+            onSave={async (coords) => {
+              await setCorrectedCoords(c.code, coords);
+              setDialog(null);
+              await reload();
+            }}
+          />
+        </Dialog>
+      )}
+      {dialog === 'note' && (
+        <NoteDialog
+          code={c.code}
+          note={user.note}
+          onClose={() => setDialog(null)}
+          onSaved={() => {
+            setDialog(null);
+            void reload();
+          }}
+        />
+      )}
+      {dialog === 'lists' && <ListsDialog code={c.code} selected={user.lists ?? []} onClose={() => setDialog(null)} onChanged={reload} />}
+      {dialog === 'delete' && (
+        <Confirm
+          title="Vom Gerät löschen"
+          text={`„${c.name}“ löschen? Log, Notiz und Korrekturen bleiben erhalten.`}
+          yes="Löschen"
+          onYes={async () => {
+            await deleteCaches([c.code]);
+            onBack();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
     </div>
   );
 }
@@ -152,136 +282,84 @@ function swipeAllowed(body: HTMLElement, target: Element): boolean {
   return true;
 }
 
-function appleMapsUrl(lat: number, lon: number, name: string): string {
-  return `https://maps.apple.com/?daddr=${lat},${lon}&q=${encodeURIComponent(name)}`;
-}
-
 function DetailsTab(props: {
   c: CacheSummary;
   d: CacheDetails | undefined;
   note: FieldNote | undefined;
   user: UserData;
   pos: LatLon | null;
-  onNavigate: (wp?: string) => void;
-  onLog: () => void;
-  onShowMap: (wp?: string) => void;
-  onChanged: () => void;
+  onEditLists: () => void;
+  onDelete: () => void;
 }) {
-  const { c, d, note, user, pos, onNavigate, onLog, onShowMap, onChanged } = props;
-  const [editCoords, setEditCoords] = useState(false);
-  const listing = user.original ?? { lat: c.lat, lon: c.lon };
+  const { c, d, note, user, pos, onEditLists, onDelete } = props;
+  const [attrText, setAttrText] = useState(false);
+  const [lists, setLists] = useState<CacheListInfo[]>([]);
+  const setActiveList = useSetActiveList();
+  useEffect(() => {
+    getLists().then(setLists).catch(() => setLists([]));
+  }, [user.lists]);
+  const mine = lists.filter((l) => user.lists?.includes(l.id));
+  const status = statusText(c, note, formatDate);
+  const lastLogs = (d?.logs ?? []).slice(0, 10);
+
   return (
     <>
-      <div class="detail-top">
-        <TypeIcon type={c.type} found={c.found} dimmed={!c.available || c.archived} size={44} />
-        <div class={`detail-name ${c.archived ? 'archived' : ''}`}>{c.name}</div>
-      </div>
-
-      {(c.archived || !c.available) && (
-        <div class="banner banner-warn">{c.archived ? 'Dieser Cache ist archiviert.' : 'Dieser Cache ist deaktiviert.'}</div>
-      )}
-
       <dl class="info">
+        <Row label="Name" value={c.name} />
         <Row label="Typ" value={typeDisplayName(c.typeLabel, c.type)} />
-        {c.container && <Row label="Größe" value={c.container} />}
+        {c.container && <Row label="Größe" value={sizeName(c.container)} />}
         <Row label="Geocode" value={c.code} />
-        {pos && <Row label="Entfernung" value={`${formatDistance(distance(pos, c))} ${cardinal(bearing(pos, c))}`} />}
-        <Row label="Schwierigkeit" value={`${formatRating(c.difficulty)} von 5`} />
-        <Row label="Gelände" value={`${formatRating(c.terrain)} von 5`} />
-        {c.owner && <Row label="Besitzer" value={c.owner} />}
-        {d?.placedAt && <Row label="Versteckt" value={formatDate(d.placedAt)} />}
-        {d && (d.state || d.country) && <Row label="Region" value={[d.state, d.country].filter(Boolean).join(', ')} />}
-        <Row label="Koordinaten" value={`${formatCoords(c.lat, c.lon)}${c.corrected ? ' (korrigiert)' : ''}`} />
-        {c.corrected && user.original && <Row label="Listing" value={formatCoords(user.original.lat, user.original.lon)} />}
-        {c.found && <Row label="Status" value="Gefunden ✓" />}
+        {status && <Row label="Status" value={status} />}
+        {pos && <Row label="Entfernung" value={formatDistance(distance(pos, c))} />}
+        <Row label="Schwierigkeit" value={<>{formatRating(c.difficulty)} von 5 <Stars value={c.difficulty} /></>} />
+        <Row label="Gelände" value={<>{formatRating(c.terrain)} von 5 <Stars value={c.terrain} /></>} />
+        {c.owner && <Row label="Besitzer" value={<a class="link" href={hashFor({ name: 'results', kind: 'besitzer', q: c.owner })}>{c.owner}</a>} />}
+        {d?.placedAt && <Row label={c.type === 'event' ? 'Datum' : 'Versteckt'} value={formatDate(d.placedAt)} />}
+        {d && (d.state || d.country) && <Row label="Bundesland" value={[d.state, d.country].filter(Boolean).join(', ')} />}
+        <Row label="Koordinaten" value={`${formatCoordsDot(c.lat, c.lon)}${c.corrected ? ' (korrigiert)' : ''}`} />
+        {c.corrected && user.original && <Row label="Original" value={formatCoordsDot(user.original.lat, user.original.lon)} />}
+        {lastLogs.length > 0 && (
+          <Row
+            label="Letzte Logs"
+            value={
+              <span class="last-logs">
+                {lastLogs.map((l) => {
+                  const t = logType(l.type);
+                  return <span class={`last-log ${t.cls}`} role="img" aria-label={t.label} title={`${t.label}, ${formatDate(l.date)}`} />;
+                })}
+              </span>
+            }
+          />
+        )}
       </dl>
 
-      {editCoords ? (
-        <div class="content">
-          <CoordsEditor
-            initial={{ lat: c.lat, lon: c.lon }}
-            base={listing}
-            baseLabel="Listing-Koordinaten"
-            pos={pos}
-            onCancel={() => setEditCoords(false)}
-            onSave={async (coords) => {
-              await setCorrectedCoords(c.code, coords);
-              setEditCoords(false);
-              onChanged();
-            }}
-          />
-        </div>
-      ) : (
-        <div class="content coords-links">
-          <button class="text-btn" onClick={() => setEditCoords(true)}>Koordinaten ändern</button>
-          {c.corrected && (
-            <button
-              class="text-btn"
-              onClick={async () => {
-                await setCorrectedCoords(c.code, null);
-                onChanged();
-              }}
-            >
-              Original wiederherstellen
-            </button>
+      {d && d.attributes.length > 0 && (
+        <button class="box attributes" onClick={() => setAttrText(!attrText)} aria-label={attrText ? 'Attribute als Symbole zeigen' : 'Attribute als Text zeigen'}>
+          {attrText ? d.attributes.map((a) => <span class={`attr-text ${a.inc ? '' : 'attr-no'}`}>{attributeLabel(a)}</span>) : d.attributes.map((a) => <AttributeIcon attribute={a} />)}
+        </button>
+      )}
+
+      <div class="box box-row">
+        <div class="box-main">
+          Gespeichert {formatAgo(c.importedAt)}
+          <br />
+          {mine.length === 0 ? (
+            <span class="muted">In keiner Liste</span>
+          ) : (
+            <>
+              Listen:{' '}
+              {mine.map((l, i) => (
+                <>
+                  {i > 0 && ', '}
+                  <a class="link" href={hashFor({ name: 'list' })} onClick={() => setActiveList(l.id)}>{l.name}</a>
+                </>
+              ))}
+            </>
           )}
         </div>
-      )}
-
-      <div class="content detail-actions">
-        <button class="primary-btn" onClick={() => onNavigate()}>Navigieren</button>
-        <button class="secondary-btn" onClick={onLog}>{note ? 'Field Note ändern' : 'Loggen'}</button>
+        <button class="square-btn" onClick={onEditLists} aria-label="Listen auswählen"><Icon name="editlist" /></button>
+        <button class="square-btn" onClick={onDelete} aria-label="Vom Gerät löschen"><Icon name="trash" /></button>
       </div>
-      <CheckerLinks c={c} d={d} user={user} />
-
-      <div class="content detail-actions detail-actions-2">
-        <button class="secondary-btn" onClick={() => onShowMap()}>Auf Karte zeigen</button>
-        <a class="secondary-btn" href={appleMapsUrl(c.lat, c.lon, c.name)} target="_blank" rel="noopener">
-          Apple Karten
-        </a>
-      </div>
-
-      {note && (
-        <section class="section">
-          <h2>Meine Field Note{note.exported ? ' (exportiert)' : ''}</h2>
-          <div class="log">
-            <div class="log-head">
-              <span class={`log-type ${FIELD_NOTE_TYPES[note.type].cls}`}>{FIELD_NOTE_TYPES[note.type].label}</span>
-              <span class="log-meta">{formatDate(note.date)}</span>
-            </div>
-            {note.text && <p class="plain log-text">{note.text}</p>}
-          </div>
-        </section>
-      )}
-
-      <NoteBox code={c.code} note={user.note} onChanged={onChanged} />
-
-      <ListsBox code={c.code} selected={user.lists ?? []} onChanged={onChanged} />
-
-      <div class="content found-toggle">
-        <button
-          class="text-btn"
-          onClick={async () => {
-            await setFound(c.code, !c.found);
-            onChanged();
-          }}
-        >
-          {c.found ? 'Als nicht gefunden markieren' : 'Als gefunden markieren'}
-        </button>
-      </div>
-
-      {d && d.attributes.length > 0 && (
-        <section class="section">
-          <h2>Attribute</h2>
-          <ul class="attributes">
-            {d.attributes.map((a) => (
-              <li class={a.inc ? '' : 'attr-no'}>{a.inc ? attributeName(a.name) : `Nicht: ${attributeName(a.name)}`}</li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {d?.hint && <HintBox hint={d.hint} />}
     </>
   );
 }
@@ -296,90 +374,82 @@ function CheckerLinks({ c, d, user }: { c: CacheSummary; d: CacheDetails | undef
     const coord = final && final.lat !== null && final.lon !== null ? { lat: final.lat, lon: final.lon } : null;
     return findCheckers(`${d.shortDescription} ${d.longDescription}`, d.url, d.attributes, coord);
   }, [c, d, user]);
-  if (!checkers.length) return null;
   return (
-    <div class="content checkers">
+    <>
       {checkers.map((k) => (
-        <a class="secondary-btn" href={k.url} target="_blank" rel="noopener noreferrer">
-          Lösung prüfen: {k.name}
-          {k.withCoords && <span class="muted"> (mit deiner Koordinate)</span>}
-        </a>
+        <div class="box box-row">
+          <div class="box-main">
+            Lösungsprüfer: {k.name}
+            {k.withCoords && <div class="muted">öffnet mit deiner Koordinate</div>}
+          </div>
+          <a class="square-btn" href={k.url} target="_blank" rel="noopener noreferrer" aria-label={`Lösung prüfen: ${k.name}`}>
+            <Icon name="found" />
+          </a>
+        </div>
       ))}
-    </div>
+    </>
   );
 }
 
-function NoteBox({ code, note, onChanged }: { code: string; note: string; onChanged: () => void }) {
-  const [editing, setEditing] = useState(false);
+function NoteDialog({ code, note, onClose, onSaved }: { code: string; note: string; onClose: () => void; onSaved: () => void }) {
   const [text, setText] = useState(note);
   return (
-    <section class="section">
-      <h2>Persönliche Notiz</h2>
-      {editing ? (
+    <Dialog
+      title="Persönliche Notiz"
+      onClose={onClose}
+      actions={
         <>
-          <textarea data-editing class="field" rows={5} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} placeholder="Lösungsweg, Zwischenergebnisse, Erinnerungen …" />
-          <div class="detail-actions">
-            <button class="secondary-btn" onClick={() => { setText(note); setEditing(false); }}>Abbrechen</button>
-            <button
-              class="primary-btn"
-              onClick={async () => {
-                await saveNote(code, text);
-                setEditing(false);
-                onChanged();
-              }}
-            >
-              Speichern
-            </button>
-          </div>
+          <button class="text-btn" onClick={onClose}>Abbrechen</button>
+          <button
+            class="text-btn"
+            onClick={async () => {
+              await saveNote(code, text);
+              onSaved();
+            }}
+          >
+            Speichern
+          </button>
         </>
-      ) : (
-        <button class="note-view" onClick={() => setEditing(true)}>
-          {note ? <span class="plain">{note}</span> : <span class="muted">Tippen, um eine Notiz anzulegen</span>}
-        </button>
-      )}
-    </section>
+      }
+    >
+      <textarea class="field" rows={8} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label="Persönliche Notiz" placeholder="Lösungsweg, Zwischenergebnisse, Erinnerungen …" />
+    </Dialog>
   );
 }
 
-function ListsBox({ code, selected, onChanged }: { code: string; selected: string[]; onChanged: () => void }) {
-  const [lists, setLists] = useState<CacheListInfo[] | null>(null);
-  const [editing, setEditing] = useState(false);
+function ListsDialog({ code, selected, onClose, onChanged }: { code: string; selected: string[]; onClose: () => void; onChanged: () => void }) {
+  const [lists, setLists] = useState<CacheListInfo[]>([]);
+  const [newName, setNewName] = useState('');
   useEffect(() => {
     getLists().then(setLists).catch(() => setLists([]));
   }, []);
-  if (!lists) return null;
-  const names = lists.filter((l) => selected.includes(l.id)).map((l) => l.name);
+  const toggle = async (id: string) => {
+    await setCacheLists(code, selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
+    onChanged();
+  };
+  const add = async () => {
+    if (!newName.trim()) return;
+    const l = await createList(newName);
+    setNewName('');
+    await setCacheLists(code, [...selected, l.id]);
+    setLists(await getLists());
+    onChanged();
+  };
   return (
-    <section class="section">
-      <h2>Listen</h2>
-      {lists.length === 0 ? (
-        <p class="muted">
-          Keine eigenen Listen. <a class="link" href="#/listen">Liste anlegen</a>
-        </p>
-      ) : editing ? (
-        <div class="list-checks">
-          {lists.map((l) => (
-            <label class="check-row">
-              <input
-                type="checkbox"
-                checked={selected.includes(l.id)}
-                onChange={async (e) => {
-                  const on = (e.target as HTMLInputElement).checked;
-                  await setCacheLists(code, on ? [...selected, l.id] : selected.filter((x) => x !== l.id));
-                  onChanged();
-                }}
-              />
-              {l.name}
-            </label>
-          ))}
-          <button class="text-btn" onClick={() => setEditing(false)}>Fertig</button>
-        </div>
-      ) : (
-        <button class="note-view" onClick={() => setEditing(true)}>
-          {names.length ? names.join(', ') : <span class="muted">In keiner Liste – tippen zum Zuordnen</span>}
-        </button>
-      )}
-    </section>
+    <Dialog title="Listen wählen" onClose={onClose} actions={<button class="text-btn" onClick={onClose}>Fertig</button>}>
+      <div class="choices">
+        {lists.map((l) => (
+          <button class="choice" role="checkbox" aria-checked={selected.includes(l.id)} onClick={() => void toggle(l.id)}>
+            <span class={`checkbox ${selected.includes(l.id) ? 'checkbox-on' : ''}`} />
+            {l.name}
+          </button>
+        ))}
+      </div>
+      <div class="list-add">
+        <input class="field" value={newName} placeholder="Neue Liste" aria-label="Name der neuen Liste" onInput={(e) => setNewName((e.target as HTMLInputElement).value)} onKeyDown={(e) => e.key === 'Enter' && void add()} />
+        <button class="secondary-btn" disabled={!newName.trim()} onClick={() => void add()}>Erstellen</button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -396,45 +466,65 @@ function HintBox({ hint }: { hint: string }) {
   );
 }
 
-function DescriptionTab({ d }: { d: CacheDetails | undefined }) {
+function DescriptionTab({ c, d, user, onEditNote }: { c: CacheSummary; d: CacheDetails | undefined; user: UserData; onEditNote: () => void }) {
   const shortHtml = useMemo(() => (d?.shortDescriptionHtml ? sanitizeHtml(d.shortDescription) : ''), [d]);
   const longHtml = useMemo(() => (d?.longDescriptionHtml ? sanitizeHtml(d.longDescription) : ''), [d]);
-  if (!d || !(d.shortDescription.trim() || d.longDescription.trim())) {
-    return <div class="empty">Keine Beschreibung gespeichert.</div>;
-  }
+  const empty = !d || !(d.shortDescription.trim() || d.longDescription.trim());
   return (
     <>
-      <section class="section section-first">
-        <div class="description">
-          {d.shortDescription.trim() &&
-            (d.shortDescriptionHtml ? (
-              <div dangerouslySetInnerHTML={{ __html: shortHtml }} />
-            ) : (
-              <p class="plain">{d.shortDescription}</p>
-            ))}
-          {d.longDescription.trim() &&
-            (d.longDescriptionHtml ? (
-              <div dangerouslySetInnerHTML={{ __html: longHtml }} />
-            ) : (
-              <p class="plain">{d.longDescription}</p>
-            ))}
-        </div>
+      {empty ? (
+        <div class="empty">Keine Beschreibung gespeichert.</div>
+      ) : (
+        <section class="section section-first">
+          <div class="description">
+            {d.shortDescription.trim() &&
+              (d.shortDescriptionHtml ? <div dangerouslySetInnerHTML={{ __html: shortHtml }} /> : <p class="plain">{d.shortDescription}</p>)}
+            {d.longDescription.trim() &&
+              (d.longDescriptionHtml ? <div dangerouslySetInnerHTML={{ __html: longHtml }} /> : <p class="plain">{d.longDescription}</p>)}
+          </div>
+        </section>
+      )}
+      <CheckerLinks c={c} d={d} user={user} />
+      {d?.hint && <HintBox hint={d.hint} />}
+      <section class="section">
+        <h2>Persönliche Notiz</h2>
+        <button class="note-view" onClick={onEditNote}>
+          <span class={user.note ? 'plain' : 'muted'}>{user.note || 'Tippen, um eine Notiz anzulegen'}</span>
+          <Icon name="pen" size={20} />
+        </button>
       </section>
-      {d.hint && <HintBox hint={d.hint} />}
     </>
   );
 }
 
-function LogsTab({ d }: { d: CacheDetails | undefined }) {
-  if (!d || d.logs.length === 0) return <div class="empty">Keine Logs in der importierten Datei.</div>;
+function LogsTab({ d, note, onLog }: { d: CacheDetails | undefined; note: FieldNote | undefined; onLog: () => void }) {
   return (
     <section class="section section-first">
-      <ul class="logs">
-        {d.logs.map((l) => (
-          <LogItem log={l} />
-        ))}
-      </ul>
-      <p class="nav-hint">Pocket Queries enthalten nur die letzten Logs.</p>
+      {note && (
+        <>
+          <h2>Mein Log{note.exported ? ' (exportiert)' : ' (gespeichert)'}</h2>
+          <button class="log own-log" onClick={onLog}>
+            <div class="log-head">
+              <span class={`log-type ${FIELD_NOTE_TYPES[note.type].cls}`}>{FIELD_NOTE_TYPES[note.type].label}</span>
+              <span class="log-meta">{formatDate(note.date)}</span>
+            </div>
+            {note.text && <p class="plain log-text">{note.text}</p>}
+          </button>
+          <h2>Logbuch</h2>
+        </>
+      )}
+      {!d || d.logs.length === 0 ? (
+        <div class="empty">Keine Logs in der importierten Datei.</div>
+      ) : (
+        <>
+          <ul class="logs">
+            {d.logs.map((l) => (
+              <LogItem log={l} />
+            ))}
+          </ul>
+          <p class="nav-hint">Pocket Queries enthalten nur die letzten Logs.</p>
+        </>
+      )}
     </section>
   );
 }
@@ -447,8 +537,10 @@ function WaypointsTab(props: {
   onNavigate: (wp?: string) => void;
   onShowMap: (wp?: string) => void;
   onChanged: () => void;
+  /** gleich mit dem Formular für einen neuen Wegpunkt öffnen */
+  startNew: boolean;
 }) {
-  const { c, d, waypoints, pos, onNavigate, onShowMap, onChanged } = props;
+  const { c, d, waypoints, pos, onNavigate, onShowMap, onChanged, startNew } = props;
   // Koordinaten aus Beschreibung und Hinweis, die noch kein Wegpunkt sind (wie c:geo "Wegpunkte extrahieren")
   const found = useMemo(() => {
     if (!d) return [];
@@ -476,8 +568,8 @@ function WaypointsTab(props: {
     onChanged();
   };
   // null = kein Formular, 'new' = neuer Wegpunkt, sonst Code des bearbeiteten
-  const [editing, setEditing] = useState<string | null>(null);
-  const [name, setName] = useState('');
+  const [editing, setEditing] = useState<string | null>(startNew ? 'new' : null);
+  const [name, setName] = useState(startNew ? `Eigener Wegpunkt ${waypoints.filter((x) => x.own).length + 1}` : '');
   const [comment, setComment] = useState('');
   const editWp = editing && editing !== 'new' ? waypoints.find((w) => w.code === editing) : undefined;
   const fromListing = !!editWp && !editWp.own;
@@ -536,7 +628,7 @@ function WaypointsTab(props: {
 
   return (
     <section class="section section-first">
-      <button class="secondary-btn add-wp" onClick={() => startEdit()}>+ Wegpunkt hinzufügen</button>
+      <button class="secondary-btn add-wp" onClick={() => startEdit()}><Icon name="plus" /> Wegpunkt hinzufügen</button>
       {found.length > 0 && (
         <div class="found-coords">
           <div class="found-coords-head">
@@ -599,10 +691,10 @@ function WaypointsTab(props: {
               {has && (
                 <div class="wp-actions">
                   <button class="icon-btn" onClick={() => onShowMap(w.code)} aria-label={`${w.name} auf Karte zeigen`}>
-                    <MapIcon />
+                    <Icon name="map" />
                   </button>
                   <button class="icon-btn" onClick={() => onNavigate(w.code)} aria-label={`Zu ${w.name} navigieren`}>
-                    <NavIcon />
+                    <Icon name="compass" />
                   </button>
                 </div>
               )}
@@ -614,7 +706,7 @@ function WaypointsTab(props: {
   );
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+function Row({ label, value }: { label: string; value: preact.ComponentChildren }) {
   return (
     <>
       <dt>{label}</dt>
@@ -638,8 +730,10 @@ const LOG_TYPES: Record<string, { label: string; cls: string }> = {
   'publish listing': { label: 'Veröffentlicht', cls: '' },
 };
 
+const logType = (type: string) => LOG_TYPES[type.toLowerCase()] ?? { label: type, cls: '' };
+
 function LogItem({ log }: { log: CacheLog }) {
-  const t = LOG_TYPES[log.type.toLowerCase()] ?? { label: log.type, cls: '' };
+  const t = logType(log.type);
   return (
     <li class="log">
       <div class="log-head">
@@ -650,22 +744,5 @@ function LogItem({ log }: { log: CacheLog }) {
       </div>
       {log.text && <p class="plain log-text">{log.text}</p>}
     </li>
-  );
-}
-
-function MapIcon() {
-  return (
-    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 6l5-2 6 2 5-2v14l-5 2-6-2-5 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
-      <path d="M9 4v14M15 6v14" stroke="currentColor" stroke-width="2" />
-    </svg>
-  );
-}
-
-function NavIcon() {
-  return (
-    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 2l7 19-7-4-7 4z" fill="currentColor" />
-    </svg>
   );
 }

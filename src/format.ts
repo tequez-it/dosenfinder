@@ -15,6 +15,24 @@ export function formatCoords(lat: number, lon: number): string {
   return `${part(lat, 'N', 'S', 2)} ${part(lon, 'E', 'W', 3)}`;
 }
 
+/** Zur Anzeige, wie c:geo mit Punkt zwischen Breite und Länge */
+export function formatCoordsDot(lat: number, lon: number): string {
+  return `${part(lat, 'N', 'S', 2)} · ${part(lon, 'E', 'W', 3)}`;
+}
+
+/** "vor etwa 3 Tagen" – ungefähr, wie in c:geo */
+export function formatAgo(ms: number, now = Date.now()): string {
+  const min = Math.max(0, now - ms) / 60000;
+  if (min < 10) return 'vor ein paar Minuten';
+  if (min < 50) return `vor etwa ${Math.round(min)} Minuten`;
+  const h = Math.max(1, Math.round(min / 60));
+  if (h < 24) return `vor etwa ${h} ${h === 1 ? 'Stunde' : 'Stunden'}`;
+  const d = Math.max(1, Math.round(h / 24));
+  if (d < 60) return `vor etwa ${d} ${d === 1 ? 'Tag' : 'Tagen'}`;
+  if (d < 365) return `vor etwa ${Math.round(d / 30)} Monaten`;
+  return 'vor über einem Jahr';
+}
+
 /** ROT13 – so verschlüsselt geocaching.com Hinweise. Zweimal angewendet = Klartext. */
 export function rot13(s: string): string {
   return s.replace(/[a-zA-Z]/g, (c) => {
@@ -41,7 +59,7 @@ export function formatDate(iso: string): string {
  * Gibt null zurück, wenn nichts Gültiges erkannt wird.
  */
 export function parseCoords(input: string): { lat: number; lon: number } | null {
-  const s = input.trim().toUpperCase().replace(/[′’‘]/g, "'").replace(/[″“”]/g, '"');
+  const s = input.trim().toUpperCase().replace(/[′’‘]/g, "'").replace(/[″“”]/g, '"').replace(/\s*·\s*/g, ' ');
   const num = (v: string) => Number.parseFloat(v.replace(',', '.'));
   const check = (lat: number, lon: number) =>
     Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null;

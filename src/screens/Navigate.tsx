@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { getSummary, getWaypoints } from '../db';
-import { bearing, cardinal, distance, formatDistance } from '../geo';
-import { formatCoords } from '../format';
+import { getDetails, getSummary, getWaypoints } from '../db';
+import { bearing, cardinal, distance, formatDistance, formatRating, type LatLon } from '../geo';
+import { formatCoordsDot } from '../format';
 import { nextRotation } from '../compass';
 import { usePosition } from '../hooks/usePosition';
 import { useHeading } from '../hooks/useHeading';
 import { useWakeLock } from '../hooks/useWakeLock';
-import { Header } from '../components/Header';
-import type { LatLon } from '../geo';
+import { Header, IconButton } from '../components/Header';
+import { MenuButton } from '../components/Menu';
+import { ChoiceDialog } from '../components/Dialog';
+import { CompassRose } from '../components/CompassRose';
+import { LocationStatus } from '../components/LocationStatus';
+import { TypeIcon } from '../components/TypeIcon';
+import { sizeName, type CacheSummary, type Waypoint } from '../types';
 
 interface Props {
   /** Cache-Code; leer bei freier Koordinate ("Gehe zu") */
@@ -18,147 +23,167 @@ interface Props {
   onBack: () => void;
   /** Karte mit Linie zum Ziel öffnen (nur bei Caches) */
   onShowMap?: () => void;
+  onLog?: () => void;
+  /** anderes Ziel desselben Caches: Wegpunkt-Code oder leer für den Cache selbst */
+  onSelectTarget?: (waypoint?: string) => void;
 }
 
 interface Target extends LatLon {
   title: string;
-  subtitle: string;
+  info: string;
+  cache?: CacheSummary;
+  hint: string;
+  waypoints: Waypoint[];
 }
 
-type Loaded = Target | null | 'missing';
+const SENSOR_KEY = 'dosenfinder.nurgps';
 
-export function Navigate({ code, waypoint, point, onBack, onShowMap }: Props) {
-  const [target, setTarget] = useState<Loaded>(null);
+function loadGpsOnly(): boolean {
+  try {
+    return localStorage.getItem(SENSOR_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Kompass wie in c:geo: Rose dreht sich mit, Zeiger weist zum Ziel, unten Hinweis und Standort. */
+export function Navigate({ code, waypoint, point, onBack, onShowMap, onLog, onSelectTarget }: Props) {
+  const [target, setTarget] = useState<Target | null | 'missing'>(null);
+  const [showHint, setShowHint] = useState(false);
+  const [choose, setChoose] = useState(false);
+  /** Richtung nur aus der Bewegung (GPS), ohne Magnetkompass */
+  const [gpsOnly, setGpsOnly] = useState(loadGpsOnly);
   const position = usePosition();
   const { state: heading, requestPermission } = useHeading();
-  const wakeLock = useWakeLock();
-  const rotation = useRef(0);
+  useWakeLock();
+  const rose = useRef(0);
+  const arrow = useRef(0);
+  const lastCourse = useRef<number | null>(null);
 
   useEffect(() => {
     (async () => {
-      if (point) {
-        return setTarget({ ...point, title: 'Gehe zu', subtitle: formatCoords(point.lat, point.lon) });
-      }
+      if (point) return setTarget({ ...point, title: 'Gehe zu', info: '', hint: '', waypoints: [] });
       if (!code) return setTarget('missing');
-      const summary = await getSummary(code);
-      if (!summary) return setTarget('missing');
+      const [cache, details, waypoints] = await Promise.all([getSummary(code), getDetails(code), getWaypoints(code)]);
+      if (!cache) return setTarget('missing');
+      const base = { cache, hint: details?.hint ?? '', waypoints };
       if (!waypoint) {
-        return setTarget({ lat: summary.lat, lon: summary.lon, title: summary.name, subtitle: summary.code });
+        const info = [`D ${formatRating(cache.difficulty)}`, `T ${formatRating(cache.terrain)}`, sizeName(cache.container)].filter(Boolean).join(' · ');
+        return setTarget({ ...base, lat: cache.lat, lon: cache.lon, title: cache.name, info });
       }
-      const wp = (await getWaypoints(code)).find((w) => w.code === waypoint);
+      const wp = waypoints.find((w) => w.code === waypoint);
       if (!wp || wp.lat === null || wp.lon === null) return setTarget('missing');
-      setTarget({ lat: wp.lat, lon: wp.lon, title: wp.name, subtitle: `${wp.code} · ${summary.name}` });
+      setTarget({ ...base, lat: wp.lat, lon: wp.lon, title: wp.name, info: `Wegpunkt · ${cache.name}` });
     })().catch(() => setTarget('missing'));
   }, [code, waypoint, point?.lat, point?.lon]);
 
-  if (target === null) return <div class="screen"><Header title="Navigation" onBack={onBack} /></div>;
+  if (target === null) return <div class="screen"><Header title="Kompass" onBack={onBack} /></div>;
   if (target === 'missing') {
     return (
       <div class="screen">
-        <Header title="Navigation" onBack={onBack} />
+        <Header title="Kompass" onBack={onBack} />
         <div class="empty">Ziel nicht gefunden oder ohne Koordinaten.</div>
       </div>
     );
   }
 
   const pos = position.status === 'ok' ? position.pos : null;
+  const accuracy = position.status === 'ok' ? position.accuracy : null;
+  if (position.status === 'ok' && position.course !== null) lastCourse.current = position.course;
   const dist = pos ? distance(pos, target) : null;
   const brg = pos ? bearing(pos, target) : null;
-  const hasCompass = heading.status === 'ok';
-  const gpsAccuracy = position.status === 'ok' ? position.accuracy : null;
-  // Liegt das Ziel innerhalb der GPS-Ungenauigkeit, ist die Richtung nicht mehr verlässlich
-  const nearTarget = dist !== null && gpsAccuracy !== null && dist <= Math.max(gpsAccuracy, 5);
-  const compassUncalibrated =
-    heading.status === 'ok' && heading.accuracy !== null && (heading.accuracy < 0 || heading.accuracy > 25);
+  // Blickrichtung: Kompass, im GPS-Modus die letzte Bewegungsrichtung, sonst Norden
+  const device = gpsOnly ? lastCourse.current : heading.status === 'ok' ? heading.heading : null;
+  const nearTarget = dist !== null && accuracy !== null && dist <= Math.max(accuracy, 5);
+  const uncalibrated = !gpsOnly && heading.status === 'ok' && heading.accuracy !== null && (heading.accuracy < 0 || heading.accuracy > 25);
 
-  // Mit Kompass: Pfeil relativ zur Blickrichtung. Ohne: relativ zu Norden.
-  if (brg !== null) {
-    const wanted = hasCompass ? brg - heading.heading : brg;
-    rotation.current = nextRotation(rotation.current, wanted);
-  }
+  rose.current = nextRotation(rose.current, -(device ?? 0));
+  if (brg !== null) arrow.current = nextRotation(arrow.current, brg - (device ?? 0));
+
+  const toggleSensor = () => {
+    const next = !gpsOnly;
+    setGpsOnly(next);
+    try {
+      localStorage.setItem(SENSOR_KEY, next ? '1' : '');
+    } catch {
+      /* ignorieren */
+    }
+  };
+
+  const message = nearTarget
+    ? 'Du bist am Ziel, im Rahmen der GPS-Genauigkeit. Der Zeiger kann jetzt springen – schau dich um.'
+    : gpsOnly && device === null
+      ? 'Geh ein paar Schritte, dann kennt das GPS deine Richtung.'
+      : uncalibrated
+        ? 'Kompass ungenau: Handy ein paar Mal in einer Acht bewegen und von Metall fernhalten.'
+        : !gpsOnly && heading.status === 'denied'
+          ? 'Kompass nicht freigegeben. Der Zeiger stimmt, wenn du nach Norden schaust. Zum Freigeben die App neu öffnen.'
+          : !gpsOnly && heading.status === 'unsupported'
+            ? 'Kein Kompass verfügbar. Der Zeiger stimmt, wenn du nach Norden schaust.'
+            : '';
+
+  const destinations = target.waypoints.filter((w) => w.lat !== null && w.lon !== null);
 
   return (
     <div class="screen nav-screen">
       <Header
         title={target.title}
-        subtitle={target.subtitle}
+        icon={target.cache && <TypeIcon type={target.cache.type} found={target.cache.found} size={28} />}
         onBack={onBack}
         actions={
-          onShowMap && (
-          <button class="icon-btn" onClick={onShowMap} aria-label="Karte mit Ziel zeigen">
-            <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 6l5-2 6 2 5-2v14l-5 2-6-2-5 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
-              <path d="M9 4v14M15 6v14" stroke="currentColor" stroke-width="2" />
-            </svg>
-          </button>
-          )
+          <>
+            {target.hint && <IconButton icon="hint" label="Hinweis" active={showHint} onClick={() => setShowHint(!showHint)} />}
+            {onShowMap && <IconButton icon="map" label="Zeige auf Karte" onClick={onShowMap} />}
+            {code && (
+              <MenuButton
+                items={[
+                  destinations.length > 0 && !!onSelectTarget && { icon: 'coords', label: 'Ziel auswählen', onClick: () => setChoose(true) },
+                  !!onLog && { icon: 'pen', label: 'Besuch loggen', onClick: onLog },
+                ]}
+              />
+            )}
+          </>
         }
       />
 
-      <div class="nav-coords">{formatCoords(target.lat, target.lon)}</div>
-
-      <div class="nav-distance">{dist !== null ? formatDistance(dist) : '–'}</div>
-      <div class="nav-bearing">
-        {brg !== null ? `${Math.round(brg)}° ${cardinal(brg)}` : position.status === 'denied' ? 'Kein Standortzugriff' : 'Suche GPS …'}
-      </div>
-
-      <div class={`nav-arrow-wrap ${brg === null ? 'nav-arrow-off' : ''}`}>
-        {!hasCompass && <div class="nav-north">N</div>}
-        <svg
-          class={`nav-arrow ${hasCompass ? '' : 'nav-arrow-smooth'}`}
-          viewBox="0 0 200 200"
-          style={{ transform: `rotate(${rotation.current}deg)` }}
-          aria-label={brg !== null ? `Richtung ${Math.round(brg)} Grad` : 'Richtung unbekannt'}
-        >
-          <path d="M100 14 L156 176 L100 146 L44 176 Z" fill="var(--accent)" stroke="#000" stroke-width="4" stroke-linejoin="round" />
-        </svg>
-      </div>
-
-      {nearTarget && (
-        <p class="nav-near">Du bist am Ziel – im Umkreis der GPS-Genauigkeit. Der Pfeil kann jetzt springen, schau dich um.</p>
-      )}
-      {compassUncalibrated && (
-        <p class="nav-hint">Kompass ungenau: Handy ein paar Mal in einer Acht bewegen und von Metall/Magneten fernhalten.</p>
-      )}
-
-      <CompassStatus state={heading.status} onEnable={requestPermission} />
-
-      <dl class="info nav-info">
-        <dt>Genauigkeit</dt>
-        <dd>{gpsAccuracy !== null ? `± ${Math.round(gpsAccuracy)} m` : '–'}</dd>
-        <dt>Mein Standort</dt>
-        <dd>{pos ? formatCoords(pos.lat, pos.lon) : '–'}</dd>
-        {hasCompass && (
-          <>
-            <dt>Blickrichtung</dt>
-            <dd>{`${Math.round(heading.heading)}° ${cardinal(heading.heading)}`}</dd>
-          </>
+      <main class="nav-main">
+        <div class="nav-coords">{formatCoordsDot(target.lat, target.lon)}</div>
+        {target.info && <div class="nav-coords">{target.info}</div>}
+        {!gpsOnly && heading.status === 'needs-permission' ? (
+          <button class="sensor-btn sensor-ask" onClick={requestPermission}>Kompass freigeben</button>
+        ) : (
+          <button class="sensor-btn" onClick={toggleSensor} aria-pressed={!gpsOnly}>{gpsOnly ? 'Nur GPS' : 'Alle Sensoren'}</button>
         )}
-      </dl>
+        <div class="nav-device">Gerät: {device !== null ? `${Math.round(device) % 360}°` : '–'}</div>
+        <div class="nav-values">
+          <span>{brg !== null ? `${Math.round(brg) % 360}°` : '–'}</span>
+          <span>{dist !== null ? formatDistance(dist) : '–'}</span>
+        </div>
+        <div class="nav-rose">
+          <CompassRose
+            rose={rose.current}
+            target={brg !== null ? arrow.current : null}
+            smooth={gpsOnly || heading.status !== 'ok'}
+            label={brg !== null ? `Ziel in Richtung ${Math.round(brg)} Grad, ${cardinal(brg)}` : 'Richtung zum Ziel unbekannt'}
+          />
+        </div>
+        {message && <p class={nearTarget ? 'nav-near' : 'nav-hint'}>{message}</p>}
+        {showHint && <p class="nav-cachehint">{target.hint}</p>}
+        <LocationStatus position={position} />
+      </main>
 
-      <p class="nav-note">
-        {wakeLock ? 'Das Display bleibt während der Navigation an.' : 'Tipp: Display anlassen – im Hintergrund pausiert das GPS.'}
-      </p>
+      {choose && target.cache && (
+        <ChoiceDialog
+          title="Ziel auswählen"
+          value={waypoint ?? ''}
+          options={[{ value: '', label: target.cache.name }, ...destinations.map((w) => ({ value: w.code, label: w.name }))]}
+          onSelect={(w) => {
+            setChoose(false);
+            onSelectTarget!(w || undefined);
+          }}
+          onClose={() => setChoose(false)}
+        />
+      )}
     </div>
   );
-}
-
-function CompassStatus({ state, onEnable }: { state: string; onEnable: () => void }) {
-  switch (state) {
-    case 'needs-permission':
-      return (
-        <div class="content">
-          <button class="primary-btn" onClick={onEnable}>Kompass aktivieren</button>
-          <p class="nav-hint">Ohne Kompass zeigt der Pfeil die Richtung, wenn du nach Norden schaust.</p>
-        </div>
-      );
-    case 'denied':
-      return <p class="nav-hint">Kompass nicht freigegeben. Der Pfeil zeigt die Richtung, wenn du nach Norden schaust. Zum Freigeben die App neu öffnen.</p>;
-    case 'unsupported':
-      return <p class="nav-hint">Kein Kompass verfügbar. Der Pfeil zeigt die Richtung, wenn du nach Norden schaust.</p>;
-    case 'pending':
-      return <p class="nav-hint">Warte auf Kompass …</p>;
-    default:
-      return null;
-  }
 }

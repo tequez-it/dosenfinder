@@ -1,4 +1,4 @@
-import type { CacheSummary, CacheType } from './types';
+import { CACHE_TYPE_LABELS, type CacheSummary, type CacheType } from './types';
 
 export type FoundFilter = 'all' | 'open' | 'found';
 
@@ -45,6 +45,21 @@ export function matches(c: CacheSummary, f: Filters): boolean {
   if (f.found === 'open' && c.found) return false;
   if (f.found === 'found' && !c.found) return false;
   return true;
+}
+
+/** Kurzfassung des Filters für die Zeile unter der Kopfleiste */
+export function filterText(f: Filters): string {
+  const n = (v: number) => String(v).replace('.', ',');
+  const range = (name: string, min: number, max: number) =>
+    min === 1 && max === 5 ? '' : min === max ? `${name} ${n(min)}` : `${name} ${n(min)}–${n(max)}`;
+  return [
+    f.types.map((t) => CACHE_TYPE_LABELS[t]).join(', '),
+    range('D', f.dMin, f.dMax),
+    range('T', f.tMin, f.tMax),
+    f.found === 'open' ? 'Nicht gefunden' : f.found === 'found' ? 'Gefunden' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 const KEY = 'dosenfinder.filters';

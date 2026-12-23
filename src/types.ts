@@ -39,6 +39,8 @@ export interface CacheSummary {
   terrain: number | null;
   owner: string;
   found: boolean;
+  /** von Hand als „nicht gefunden“ markiert */
+  dnf?: boolean;
   /** false = deaktiviert */
   available: boolean;
   archived: boolean;
@@ -149,14 +151,14 @@ export interface ParseResult {
  * schreibt in GPX-Dateien noch alte Namen, z. B. "Unknown Cache" für Mysteries.
  */
 const TYPE_DISPLAY: Record<string, string> = {
-  'traditional cache': 'Traditional Cache',
+  'traditional cache': 'Traditional-Cache',
   'multi-cache': 'Multi-Cache',
   'unknown cache': 'Mystery-Cache',
   'mystery cache': 'Mystery-Cache',
   'letterbox hybrid': 'Letterbox Hybrid',
   'wherigo cache': 'Wherigo-Cache',
-  'earthcache': 'EarthCache',
-  'virtual cache': 'Virtual Cache',
+  'earthcache': 'Earth-Cache',
+  'virtual cache': 'Virtual-Cache',
   'webcam cache': 'Webcam-Cache',
   'event cache': 'Event-Cache',
   'mega-event cache': 'Mega-Event',
@@ -174,4 +176,17 @@ export function typeDisplayName(typeLabel: string, type: CacheType): string {
   const key = typeLabel.trim().toLowerCase();
   if (!key) return CACHE_TYPE_LABELS[type];
   return TYPE_DISPLAY[key] ?? typeLabel;
+}
+
+/** Größen wie in c:geo; üblich sind die englischen Namen, nur diese werden übersetzt */
+const SIZE_DISPLAY: Record<string, string> = {
+  other: 'Sonstige',
+  virtual: 'Virtuell',
+  'not chosen': 'Nicht gewählt',
+  unknown: 'Unbekannt',
+  'very large': 'Extrem groß',
+};
+
+export function sizeName(container: string): string {
+  return SIZE_DISPLAY[container.trim().toLowerCase()] ?? container;
 }

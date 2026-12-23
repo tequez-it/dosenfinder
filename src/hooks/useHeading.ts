@@ -35,11 +35,33 @@ export function requestCompass(): Promise<'granted' | 'denied'> | null {
   if (!permission) {
     const p = fn();
     permission = p;
-    p.catch(() => {
+    p.then((r) => {
+      try {
+        if (r === 'granted') localStorage.setItem(KNOWN_KEY, '1');
+        else localStorage.removeItem(KNOWN_KEY);
+      } catch {
+        /* ignorieren */
+      }
+    }).catch(() => {
       permission = null;
     });
   }
   return permission;
+}
+
+const KNOWN_KEY = 'dosenfinder.kompass';
+
+/**
+ * Wie requestCompass, aber nur, wenn der Nutzer den Kompass schon einmal freigegeben
+ * hat. iOS vergisst die Freigabe mit jedem Neustart der App; wer den Kompass nie
+ * benutzt, soll beim Tippen auf die Leiste nicht gefragt werden.
+ */
+export function requestCompassIfKnown(): void {
+  try {
+    if (localStorage.getItem(KNOWN_KEY)) void requestCompass()?.catch(() => {});
+  } catch {
+    /* ignorieren */
+  }
 }
 
 /** Glättung pro Messwert: klein genug gegen Zittern, groß genug, um nicht hinterherzuhinken */
