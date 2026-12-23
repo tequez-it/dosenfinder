@@ -1,4 +1,5 @@
 import type { CacheDetails, CacheSummary, LatLonPair, Waypoint } from '../types';
+import { waypointTypeOr } from '../waypointTypes';
 
 /*
  * GPX-Export im Groundspeak-Format (wie Pocket Queries), damit andere Programme
@@ -25,12 +26,13 @@ function waypointXml(parentCode: string, w: Waypoint, i: number): string {
   if (w.lat === null || w.lon === null) return '';
   // Eigene Wegpunkte bekommen einen gültigen Code, der zum Cache passt (XX + Cache-Code ohne GC)
   const code = w.own ? `${String(i).padStart(2, '0').slice(-2)}${parentCode.replace(/^GC/, '')}` : w.code;
+  const type = w.own ? waypointTypeOr(w.type).gpx : w.type;
   return `  <wpt lat="${num(w.lat)}" lon="${num(w.lon)}">
     <name>${esc(code)}</name>
     <cmt>${esc(w.comment)}</cmt>
     <desc>${esc(w.name)}</desc>
-    <sym>${esc(w.own ? 'Reference Point' : w.type)}</sym>
-    <type>Waypoint|${esc(w.own ? 'Reference Point' : w.type)}</type>
+    <sym>${esc(type)}</sym>
+    <type>Waypoint|${esc(type)}</type>
   </wpt>
 `;
 }

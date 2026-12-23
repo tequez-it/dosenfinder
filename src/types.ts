@@ -107,6 +107,8 @@ export interface UserData {
   variables?: Record<string, string>;
   /** Berechnete Koordinaten (Formeln mit Variablen) */
   calcCoords?: CalcCoordDef[];
+  /** Codes der besuchten Wegpunkte (seit 0.11) */
+  visited?: string[];
 }
 
 /** Eigene Cache-Liste (wie "Listen" in c:geo) */

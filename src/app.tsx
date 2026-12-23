@@ -12,6 +12,7 @@ import { GotoScreen } from './screens/GotoScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { BackupScreen } from './screens/BackupScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { ToolsScreen } from './screens/ToolsScreen';
 import { Header } from './components/Header';
 import { NavBar } from './components/NavBar';
 import { hashFor, parseHash, type Route } from './routes';
@@ -160,6 +161,8 @@ function Screen({ route }: { route: Route }) {
       return <SearchScreen go={go} />;
     case 'backup':
       return <BackupScreen onBack={() => back({ name: 'home' })} />;
+    case 'tools':
+      return <ToolsScreen key={route.code ?? ''} code={route.code} onBack={() => back(route.code ? { name: 'cache', code: route.code } : { name: 'home' })} />;
     case 'settings':
       return <SettingsScreen onBack={() => back({ name: 'home' })} />;
     case 'map':

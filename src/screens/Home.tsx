@@ -53,6 +53,7 @@ export function Home({ go }: Props) {
             <MenuButton
               items={[
                 { icon: 'target', label: 'Gehe zu', onClick: () => go({ name: 'goto' }) },
+                { icon: 'puzzle', label: 'Rätsel-Werkzeuge', onClick: () => go({ name: 'tools' }) },
                 { icon: 'import', label: 'Importieren', onClick: () => go({ name: 'import' }) },
                 { icon: 'list', label: 'Listen verwalten', onClick: () => go({ name: 'lists' }) },
                 { icon: 'save', label: 'Sichern / Wiederherstellen', onClick: () => go({ name: 'backup' }) },
@@ -97,6 +98,7 @@ export function Home({ go }: Props) {
 
         <div class="quicklaunch">
           <QuickButton icon="target" label="Gehe zu" onClick={() => go({ name: 'goto' })} />
+          <QuickButton icon="puzzle" label="Werkzeuge" onClick={() => go({ name: 'tools' })} />
           <QuickButton icon="import" label="Importieren" onClick={() => go({ name: 'import' })} />
           <QuickButton icon="save" label="Sichern" onClick={() => go({ name: 'backup' })} />
         </div>

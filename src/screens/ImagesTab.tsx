@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Header, IconButton } from '../components/Header';
+import { PhotoCheck, PhotoResult } from '../components/PhotoCheck';
+import { readPhoto, type PhotoInfo } from '../exif';
 import { Icon } from '../icons/Icon';
 import { saveImages, savedImages, type CacheImage } from '../images';
 
 /** Reiter „Bilder“: Bilder aus der Beschreibung, auf Wunsch für unterwegs gespeichert. */
-export function ImagesTab({ images }: { images: CacheImage[] }) {
+export function ImagesTab({ images, code, onChanged }: { images: CacheImage[]; code: string; onChanged: () => void }) {
   const [saved, setSaved] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState<number | null>(null);
   const [message, setMessage] = useState('');
@@ -63,7 +65,8 @@ export function ImagesTab({ images }: { images: CacheImage[] }) {
         </>
       )}
       <p class="nav-hint">GPX-Dateien enthalten nur die Bilder aus der Beschreibung. Galerie und Log-Bilder gibt es nur auf geocaching.com.</p>
-      {open !== null && images[open] && <Viewer images={images} index={open} onIndex={setOpen} onClose={() => setOpen(null)} />}
+      <PhotoCheck code={code} onChanged={onChanged} />
+      {open !== null && images[open] && <Viewer images={images} index={open} code={code} onChanged={onChanged} onIndex={setOpen} onClose={() => setOpen(null)} />}
     </section>
   );
 }
@@ -77,11 +80,28 @@ function Picture({ image, onLoad }: { image: CacheImage; onLoad?: () => void }) 
 }
 
 /** Bild über den ganzen Bildschirm; antippen wechselt zwischen „ganz sichtbar“ und voller Größe. */
-function Viewer({ images, index, onIndex, onClose }: { images: CacheImage[]; index: number; onIndex: (n: number) => void; onClose: () => void }) {
+function Viewer({ images, index, code, onChanged, onIndex, onClose }: { images: CacheImage[]; index: number; code: string; onChanged: () => void; onIndex: (n: number) => void; onClose: () => void }) {
   const [full, setFull] = useState(false);
+  const [info, setInfo] = useState<PhotoInfo | null>(null);
+  const [message, setMessage] = useState('');
   const image = images[index];
+  /** Klappt nur, wenn der fremde Server das Auslesen erlaubt – anzeigen darf man Bilder immer, auslesen nicht */
+  const check = async () => {
+    setInfo(null);
+    setMessage('Lade Bild …');
+    try {
+      const r = await fetch(image.url);
+      if (!r.ok) throw new Error();
+      setInfo(readPhoto(new Uint8Array(await r.arrayBuffer())));
+      setMessage('');
+    } catch {
+      setMessage('Der Server erlaubt das Auslesen nicht. Öffne das Bild oben rechts im Browser, sichere es in „Dateien“ und wähle es im Reiter „Bilder“ unten aus.');
+    }
+  };
   const step = (by: number) => {
     setFull(false);
+    setInfo(null);
+    setMessage('');
     onIndex((index + by + images.length) % images.length);
   };
   return (
@@ -94,6 +114,7 @@ function Viewer({ images, index, onIndex, onClose }: { images: CacheImage[]; ind
           <>
             {images.length > 1 && <IconButton icon="left" label="Vorheriges Bild" onClick={() => step(-1)} />}
             {images.length > 1 && <IconButton icon="right" label="Nächstes Bild" onClick={() => step(1)} />}
+            <IconButton icon="scan" label="Auf versteckte Daten prüfen" onClick={() => void check()} />
             <a class="icon-btn" href={image.url} target="_blank" rel="noopener noreferrer" aria-label="Im Browser öffnen"><Icon name="extern" /></a>
           </>
         }
@@ -101,6 +122,12 @@ function Viewer({ images, index, onIndex, onClose }: { images: CacheImage[]; ind
       <div class={`img-stage ${full ? 'img-full' : ''}`} onClick={() => setFull(!full)}>
         <Picture image={image} />
       </div>
+      {(info || message) && (
+        <div class="img-info">
+          <PhotoResult info={info} code={code} onChanged={onChanged} onMessage={setMessage} />
+          {message && <p>{message}</p>}
+        </div>
+      )}
     </div>
   );
 }

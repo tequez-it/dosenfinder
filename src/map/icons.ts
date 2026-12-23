@@ -115,3 +115,26 @@ export function createMe(arrow: boolean, ratio: number): ImageData {
   ctx.stroke();
   return imageOf(ctx);
 }
+
+/** Kleines Schild mit Text und Spitze, für mögliche Lösungen einer Formel */
+export function createLabel(text: string, ratio: number): ImageData {
+  const short = text.length > 14 ? `${text.slice(0, 13)}…` : text;
+  const font = '600 13px -apple-system, sans-serif';
+  const probe = canvas(1, 1, 1);
+  probe.font = font;
+  const w = Math.ceil(probe.measureText(short).width) + 16;
+  const ctx = canvas(w, 32, ratio);
+  ctx.fillStyle = '#6a1b9a';
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 1.5;
+  const m = w / 2;
+  const box = new Path2D(`M4 1h${w - 8}a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3h${-(m - 9)}l-5 8-5-8H4a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3z`);
+  ctx.fill(box);
+  ctx.stroke(box);
+  ctx.fillStyle = '#fff';
+  ctx.font = font;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(short, m, 12.5);
+  return imageOf(ctx);
+}
