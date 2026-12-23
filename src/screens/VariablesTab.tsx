@@ -1,17 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { resolveVariables, FUNCTION_HELP, asString } from '../formula/formula';
 import { evaluateCalcCoord, recalcWaypoints, type CalcCoordDef, type CalcPoint } from '../formula/calcCoords';
+import { findCoordFormulas, findVariableFormulas } from '../formula/scan';
 import { savePuzzleData, setCorrectedCoords } from '../db';
+import { CalcCard } from '../components/CalcCard';
+import { Dialog } from '../components/Dialog';
 import { formatCoords } from '../format';
-import { distance, formatDistance, type LatLon } from '../geo';
-import type { CacheSummary, UserData, Waypoint } from '../types';
+import type { LatLon } from '../geo';
+import { Icon } from '../icons/Icon';
+import { listingText } from '../listing';
+import { setPreview } from '../map/preview';
+import { hashFor } from '../routes';
+import type { CacheDetails, CacheSummary, UserData, Waypoint } from '../types';
 
 interface Props {
   c: CacheSummary;
+  d: CacheDetails | undefined;
   user: UserData;
   pos: LatLon | null;
   onChanged: () => void;
   onNavigate: (wp?: string) => void;
+  onShowMap: () => void;
 }
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -27,10 +36,13 @@ function partFromCoord(value: number, isLat: boolean): string {
  * Reiter "Variablen" wie in c:geo: Rätsel-Variablen (Werte oder Formeln) und
  * berechnete Koordinaten, die sich aus den Variablen automatisch ergeben.
  */
-export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
+export function VariablesTab({ c, d, user, pos, onChanged, onNavigate, onShowMap }: Props) {
   const [vars, setVars] = useState<Record<string, string>>(() => ({ ...(user.variables ?? {}) }));
   const [defs, setDefs] = useState<CalcCoordDef[]>(() => user.calcCoords ?? []);
-  const [showHelp, setShowHelp] = useState(false);
+  const [dialog, setDialog] = useState<'scan' | 'function' | null>(null);
+  const section = useRef<HTMLElement>(null);
+  /** Feld, in das „Funktion einfügen“ schreibt */
+  const lastField = useRef<HTMLInputElement | null>(null);
   const [saved, setSaved] = useState('');
 
   const { results } = useMemo(() => resolveVariables(vars), [vars]);
@@ -101,26 +113,40 @@ export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
     setDefs(defs.filter((d) => d.id !== id));
   };
 
-  const saveAsWaypoint = async (def: CalcCoordDef, p: CalcPoint, count: number) => {
-    const { index } = p;
-    const newCode = `EIGEN${Date.now().toString(36).toUpperCase()}${index}`;
-    const wp: Waypoint = {
-      code: newCode,
-      name: count > 1 ? `${def.name} (${p.label || index + 1})` : def.name,
-      type: 'Berechnete Koordinate',
-      lat: p.lat,
-      lon: p.lon,
-      comment: `${def.latHemi} ${def.lat} ${def.lonHemi} ${def.lon}`,
-      own: true,
-      calc: { defId: def.id, index },
-    };
+  /**
+   * Ergebnisse als Wegpunkte speichern. Ein eindeutiges Ergebnis rechnet sich später mit neu.
+   * Mögliche Punkte aus einem Bereich ([:0-9]) bleiben fest, wie in c:geo: Steht die Variable
+   * irgendwann fest, gibt es die anderen Kombinationen nicht mehr.
+   */
+  const saveAsWaypoints = async (def: CalcCoordDef, points: CalcPoint[], count: number) => {
+    const p = def.projection;
+    const comment = `${def.latHemi} ${def.lat} ${def.lonHemi} ${def.lon}${p ? `, ${p.kind === 'bearing' ? `Peilung ${p.a}°, ${p.b} m` : `Verschiebung ${p.a || 0} / ${p.b || 0}`}` : ''}`;
     await savePuzzleData(c.code, { variables: vars, calcCoords: defs }, (stored) => {
-      // Gibt es zu dieser Formel schon einen Wegpunkt, wird er aktualisiert statt verdoppelt
-      const existing = stored.find((w) => w.calc?.defId === def.id && w.calc.index === index);
-      const next = { ...wp, code: existing?.code ?? newCode };
-      return [...stored.filter((w) => w.code !== next.code), next];
+      const next = [...stored];
+      for (const pt of points) {
+        const fixed = count > 1;
+        const code = fixed ? `EIGEN${def.id.toUpperCase()}P${pt.index}` : `EIGEN${Date.now().toString(36).toUpperCase()}`;
+        const at = next.findIndex((w) => w.code === code || (w.calc?.defId === def.id && w.calc.index === pt.index));
+        const wp: Waypoint = {
+          code: at >= 0 ? next[at].code : code,
+          name: count > 1 ? `${def.name} (${pt.label || pt.index + 1})` : def.name,
+          type: at >= 0 ? next[at].type : /final/i.test(def.name) ? 'Final Location' : 'Reference Point',
+          lat: pt.lat,
+          lon: pt.lon,
+          comment,
+          own: true,
+          ...(fixed ? {} : { calc: { defId: def.id, index: pt.index } }),
+        };
+        if (at >= 0) next[at] = wp;
+        else next.push(wp);
+      }
+      return next;
     });
-    setSaved(`Wegpunkt „${wp.name}“ gespeichert. Er rechnet sich bei geänderten Variablen neu.`);
+    setSaved(
+      count === 1
+        ? 'Wegpunkt gespeichert. Er rechnet sich bei geänderten Variablen neu.'
+        : `${points.length === 1 ? 'Wegpunkt' : `${points.length} Wegpunkte`} gespeichert. Mögliche Punkte bleiben fest, auch wenn sich Variablen ändern.`,
+    );
     onChanged();
   };
 
@@ -130,10 +156,39 @@ export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
     onChanged();
   };
 
+  useEffect(() => {
+    const el = section.current;
+    if (!el) return;
+    const onFocus = (e: FocusEvent) => {
+      if (e.target instanceof HTMLInputElement && e.target.matches('.var-input, .coords-input')) lastField.current = e.target;
+    };
+    el.addEventListener('focusin', onFocus);
+    return () => el.removeEventListener('focusin', onFocus);
+  }, []);
+
+  const insertFunction = (f: { text: string; caret: number }) => {
+    setDialog(null);
+    const el = lastField.current;
+    if (!el?.isConnected) {
+      setSaved('Erst in das Feld tippen, in das die Funktion soll.');
+      return;
+    }
+    const at = el.selectionStart ?? el.value.length;
+    el.focus();
+    el.setRangeText(f.text, at, el.selectionEnd ?? at, 'end');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    requestAnimationFrame(() => el.setSelectionRange(at + f.caret, at + f.caret));
+  };
+
   const varNames = [...Object.keys(vars), ...neededMissing].sort();
 
   return (
-    <section class="section section-first vars">
+    <section class="section section-first vars" ref={section}>
+      <div class="quick-grid vars-tools">
+        <button class="quick-btn" onClick={() => setDialog('scan')}><Icon name="scan" size={20} />Scanne Listing</button>
+        <button class="quick-btn" onClick={() => setDialog('function')}><Icon name="func" size={20} />Funktion</button>
+        <a class="quick-btn" href={hashFor({ name: 'tools', code: c.code })}><Icon name="puzzle" size={20} />Rätsel-Werkzeuge</a>
+      </div>
       <h2>Variablen</h2>
       {varNames.length === 0 && <p class="muted">Noch keine Variablen. Werte, die du unterwegs ermittelst (z. B. „Anzahl Bänke“), hier eintragen.</p>}
       <ul class="var-list">
@@ -175,85 +230,118 @@ export function VariablesTab({ c, user, pos, onChanged, onNavigate }: Props) {
           Formel für das Final eingeben, z. B. N 50° 5A.B(C*2)7. Teile direkt hintereinander werden aneinandergehängt.
         </p>
       )}
-      {defs.map((d, i) => {
+      {defs.map((def, i) => {
         const r = calcResults[i];
         return (
-          <div class="calc-card">
-            <div class="calc-head">
-              <input class="field calc-name" value={d.name} onInput={(e) => updateDef(d.id, { name: (e.target as HTMLInputElement).value })} aria-label="Name" />
-              <button class="icon-btn" onClick={() => removeDef(d.id)} aria-label="Berechnete Koordinate löschen">×</button>
-            </div>
-            <div class="calc-line">
-              <button class="hemi" onClick={() => { updateDef(d.id, { latHemi: d.latHemi === 'N' ? 'S' : 'N' }); }} aria-label="Nord/Süd wechseln">{d.latHemi}</button>
-              <input class="field coords-input" value={d.lat} onInput={(e) => updateDef(d.id, { lat: (e.target as HTMLInputElement).value })} autocapitalize="characters" autocomplete="off" spellcheck={false} aria-label="Breite (Formel)" />
-            </div>
-            <div class="calc-line">
-              <button class="hemi" onClick={() => { updateDef(d.id, { lonHemi: d.lonHemi === 'E' ? 'W' : 'E' }); }} aria-label="Ost/West wechseln">{d.lonHemi}</button>
-              <input class="field coords-input" value={d.lon} onInput={(e) => updateDef(d.id, { lon: (e.target as HTMLInputElement).value })} autocapitalize="characters" autocomplete="off" spellcheck={false} aria-label="Länge (Formel)" />
-            </div>
-            {r.error && <p class="status-error coords-msg">{r.error}</p>}
-            {r.missing.length > 0 && <p class="muted coords-msg">Es fehlen noch: {r.missing.join(', ')}</p>}
-            {r.points.some((p) => p.padded) && (
-              <p class="muted coords-msg">Dezimalen hatten weniger als drei Stellen – vorne wurden Nullen ergänzt.</p>
-            )}
-            {r.skipped > 0 && (
-              <p class="muted coords-msg">{r.skipped === 1 ? '1 Kombination ergibt' : `${r.skipped} Kombinationen ergeben`} keine gültige Koordinate.</p>
-            )}
-            {r.points.map((p) => (
-              <div class="calc-result" key={p.index}>
-                <div>
-                  {p.label && <span class="muted">{p.label}: </span>}
-                  <b>{formatCoords(p.lat, p.lon)}</b>
-                  {pos && <span class="muted"> · {formatDistance(distance(pos, p))}</span>}
-                </div>
-                <div class="calc-actions">
-                  <button class="text-btn" onClick={() => saveAsWaypoint(d, p, r.points.length)}>Als Wegpunkt</button>
-                  {r.points.length === 1 && <button class="text-btn" onClick={() => saveAsCacheCoords(p)}>Als Cache-Koordinaten</button>}
-                  {user.ownWaypoints.some((w) => w.calc?.defId === d.id && w.calc.index === p.index) && (
-                    <button
-                      class="text-btn"
-                      onClick={() => onNavigate(user.ownWaypoints.find((w) => w.calc?.defId === d.id && w.calc.index === p.index)!.code)}
-                    >
-                      Navigieren
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+          <CalcCard
+            key={def.id}
+            def={def}
+            result={r}
+            pos={pos}
+            waypoints={
+              new Map(
+                user.ownWaypoints.flatMap((w) => {
+                  const fixed = w.code.startsWith(`EIGEN${def.id.toUpperCase()}P`) && Number(w.code.split('P').pop());
+                  return w.calc?.defId === def.id ? [[w.calc.index, w.code] as const] : typeof fixed === 'number' ? [[fixed, w.code] as const] : [];
+                }),
+              )
+            }
+            onChange={(change) => updateDef(def.id, change)}
+            onRemove={() => removeDef(def.id)}
+            onSave={(points) => void saveAsWaypoints(def, points, r.points.length)}
+            onSetCache={(p) => void saveAsCacheCoords(p)}
+            onNavigate={onNavigate}
+            onShowMap={(points) => {
+              setPreview(c.code, points.map((p) => ({ lat: p.lat, lon: p.lon, label: p.label || def.name })));
+              onShowMap();
+            }}
+          />
         );
       })}
       <button class="text-btn" onClick={addDef}>+ Berechnete Koordinate</button>
 
       {saved && <p class="status status-ok">{saved}</p>}
 
-      <button class="text-btn help-toggle" onClick={() => setShowHelp(!showHelp)}>
-        {showHelp ? 'Formel-Hilfe ausblenden' : 'Formel-Hilfe'}
-      </button>
-      {showHelp && (
-        <div class="formula-help">
-          <p>
-            Rechnen mit + − * / % ^ ! und Klammern. Variablen sind einzelne Buchstaben; direkt hintereinander werden sie
-            aneinandergehängt: mit A=1, B=2 ist <code>AB</code> = 12 und <code>5A(B+1)</code> = 513. Texte in
-            Anführungszeichen: <code>'Dose'</code>. Variablen dürfen selbst Formeln sein, z. B. C = <code>A+B</code>.
-            Die Dezimalen einer Koordinate sind immer drei Stellen: ergibt <code>59.(A*B)</code> nur 8, wird daraus 59.008.
-          </p>
-          <table>
-            <tbody>
-              {FUNCTION_HELP.map((f) => (
-                <tr>
-                  <td><code>{f.name}</code></td>
-                  <td>
-                    {f.text}
-                    <br />
-                    <span class="muted">{f.example}</span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {dialog === 'function' && <FunctionDialog onSelect={insertFunction} onClose={() => setDialog(null)} />}
+      {dialog === 'scan' && (
+        <ScanDialog
+          d={d}
+          vars={vars}
+          defs={defs}
+          onAddVariable={(name, value) => setVar(name, value)}
+          onAddDef={(f) => setDefs((ds) => [...ds, { ...f, id: `C${Date.now().toString(36)}${ds.length}`, name: ds.length ? `Koordinate ${ds.length + 1}` : 'Final' }])}
+          onClose={() => setDialog(null)}
+        />
       )}
     </section>
+  );
+}
+
+/** Auswahl aller Funktionen mit Beispiel; fügt sie ins zuletzt benutzte Feld ein */
+function FunctionDialog({ onSelect, onClose }: { onSelect: (f: { text: string; caret: number }) => void; onClose: () => void }) {
+  const insertOf = (name: string) => {
+    if (name === '#') return { text: '##', caret: 1 };
+    return /^\w+$/.test(name) && name !== '_' ? { text: `${name}()`, caret: name.length + 1 } : { text: name, caret: name.length };
+  };
+  return (
+    <Dialog title="Funktion auswählen" onClose={onClose} actions={<button class="text-btn" onClick={onClose}>Schließen</button>}>
+      <p class="muted">
+        Rechnen mit + − * / % ^ und Klammern. Direkt hintereinander heißt aneinanderhängen: mit A=1, B=2 ist <code>AB</code> = 12. Dezimalen
+        haben immer drei Stellen: ergibt <code>59.(A*B)</code> nur 8, wird daraus 59.008.
+      </p>
+      <div class="choices">
+        {FUNCTION_HELP.flatMap((f) =>
+          f.name.split(/ \/ |, /).map((name) => (
+            <button class="choice" onClick={() => onSelect(insertOf(name))}>
+              <code class="func-name">{name}</code>
+              <span class="choice-main">
+                {f.text}
+                <span class="muted choice-small">{f.example}</span>
+              </span>
+            </button>
+          )),
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** Formeln und Werte aus der Beschreibung übernehmen */
+function ScanDialog(props: {
+  d: CacheDetails | undefined;
+  vars: Record<string, string>;
+  defs: CalcCoordDef[];
+  onAddVariable: (name: string, value: string) => void;
+  onAddDef: (f: Omit<CalcCoordDef, 'id' | 'name'>) => void;
+  onClose: () => void;
+}) {
+  const { d, vars, defs, onAddVariable, onAddDef, onClose } = props;
+  const text = useMemo(() => listingText(d), [d]);
+  const coords = useMemo(() => findCoordFormulas(text), [text]);
+  const values = useMemo(() => findVariableFormulas(text), [text]);
+  return (
+    <Dialog title="Scanne Listing" onClose={onClose} actions={<button class="text-btn" onClick={onClose}>Fertig</button>}>
+      {coords.length === 0 && values.length === 0 && <p>Kein Muster gefunden. Formeln, die nur als Bild in der Beschreibung stehen, kann die App nicht lesen.</p>}
+      {coords.length > 0 && <h3 class="scan-title">Koordinaten-Formeln</h3>}
+      {coords.map((f) => {
+        const known = defs.some((x) => x.lat === f.lat && x.lon === f.lon);
+        return (
+          <button class="scan-item" disabled={known} onClick={() => onAddDef({ latHemi: f.latHemi, lat: f.lat, lonHemi: f.lonHemi, lon: f.lon })}>
+            <span>{f.latHemi} {f.lat}<br />{f.lonHemi} {f.lon}</span>
+            <Icon name={known ? 'check' : 'plus'} size={22} />
+          </button>
+        );
+      })}
+      {values.length > 0 && <h3 class="scan-title">Variablen</h3>}
+      {values.map(({ name, value }) => {
+        const known = vars[name] === value;
+        return (
+          <button class="scan-item" disabled={known} onClick={() => onAddVariable(name, value)}>
+            <span>{name} = {value}{!known && vars[name] ? <span class="muted"> (jetzt {vars[name]})</span> : null}</span>
+            <Icon name={known ? 'check' : 'plus'} size={22} />
+          </button>
+        );
+      })}
+    </Dialog>
   );
 }

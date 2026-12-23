@@ -10,6 +10,7 @@ import {
   type CompiledFormula,
   type VarLookup,
 } from './formula';
+import { offset, project } from '../geo';
 import type { Waypoint } from '../types';
 
 /**
@@ -28,6 +29,19 @@ export interface CalcCoordDef {
   lat: string;
   lonHemi: 'E' | 'W';
   lon: string;
+  /** Danach von diesem Punkt aus peilen oder verschieben (seit 0.11) */
+  projection?: Projection;
+}
+
+/**
+ * bearing: Richtung in Grad (a) und Entfernung in Metern (b)
+ * offset:  Breite (a) und Länge (b) in Tausendstel-Minuten, wie in c:geo
+ * Beide Felder sind Formeln.
+ */
+export interface Projection {
+  kind: 'bearing' | 'offset';
+  a: string;
+  b: string;
 }
 
 export interface CalcPoint {
@@ -108,24 +122,44 @@ function digits(v: string, what: string): string {
 
 const MAX_POINTS = 100;
 
+/** "12,5" als Zahl mit Komma lesen; Kommas in Funktionen und Bereichen bleiben */
+const decimalComma = (s: string) => (/^\s*-?\d+,\d+\s*$/.test(s) ? s.replace(',', '.') : s);
+
 /**
  * vars: Definitionen der Variablen (dann werden auch Bereiche in Variablen
  * durchgerechnet) oder eine fertige Nachschlage-Funktion.
  */
 export function evaluateCalcCoord(
-  def: Pick<CalcCoordDef, 'latHemi' | 'lat' | 'lonHemi' | 'lon'>,
+  def: Pick<CalcCoordDef, 'latHemi' | 'lat' | 'lonHemi' | 'lon' | 'projection'>,
   vars: VarLookup | Record<string, string>,
 ): CalcCoordResult {
   const fail = (error: string, neededVars: string[] = []): CalcCoordResult => ({ points: [], neededVars, missing: [], skipped: 0, error });
   let lat: PartFormulas;
   let lon: PartFormulas;
+  const proj = def.projection;
+  let projA: CompiledFormula | null = null;
+  let projB: CompiledFormula | null = null;
   try {
     lat = compilePart(def.lat);
     lon = compilePart(def.lon);
+    if (proj) {
+      const names = proj.kind === 'bearing' ? ['Richtung', 'Entfernung'] : ['Verschiebung Breite', 'Verschiebung Länge'];
+      // Leer heißt bei der Verschiebung „nicht verschieben“, bei der Peilung fehlt noch etwas
+      const field = (text: string, name: string) => {
+        if (!text.trim() && proj.kind === 'bearing') throw new FormulaError(`${name} fehlt`);
+        try {
+          return compile(text.trim() ? decimalComma(text) : '0');
+        } catch (e) {
+          throw new FormulaError(`${name}: ${(e as Error).message}`);
+        }
+      };
+      projA = field(proj.a, names[0]);
+      projB = field(proj.b, names[1]);
+    }
   } catch (e) {
     return fail((e as Error).message);
   }
-  const formulas = [lat.deg, lat.min, lat.frac, lon.deg, lon.min, lon.frac].filter((f): f is CompiledFormula => f !== null);
+  const formulas = [lat.deg, lat.min, lat.frac, lon.deg, lon.min, lon.frac, projA, projB].filter((f): f is CompiledFormula => f !== null);
   const neededVars = [...new Set(formulas.flatMap((f) => f.neededVars))].sort();
   const defs = typeof vars === 'function' ? null : vars;
   const baseLookup = typeof vars === 'function' ? vars : resolveVariables(vars).lookup;
@@ -183,9 +217,15 @@ export function evaluateCalcCoord(
       const la = calc(lat, idx, lookup, 90, 'Breite');
       const lo = calc(lon, idx, lookup, 180, 'Länge');
       if (la.value > 90 || lo.value > 180) throw new FormulaError('Koordinate außerhalb des gültigen Bereichs');
+      let at = { lat: la.value * (def.latHemi === 'S' ? -1 : 1), lon: lo.value * (def.lonHemi === 'W' ? -1 : 1) };
+      if (projA && projB) {
+        const a = asNumber(projA.evaluate(lookup, idx.get(projA)));
+        const b = asNumber(projB.evaluate(lookup, idx.get(projB)));
+        if (proj!.kind === 'bearing' && (b < 0 || b > 1e6)) throw new FormulaError(`Entfernung ${b} m ist nicht möglich`);
+        at = proj!.kind === 'bearing' ? project(at, a, b) : offset(at, a, b);
+      }
       points.push({
-        lat: la.value * (def.latHemi === 'S' ? -1 : 1),
-        lon: lo.value * (def.lonHemi === 'W' ? -1 : 1),
+        ...at,
         index: i,
         label: ranges.map((r) => `${r.name}=${asString(lookup(r.name)!)}`).join(', '),
         padded: la.padded || lo.padded,

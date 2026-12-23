@@ -3,7 +3,7 @@
 Web-App (PWA) fürs iPhone, um Geocaches aus GPX-Dateien und Pocket Queries offline zu finden.
 Bedienung und Look angelehnt an c:geo. Alle Daten bleiben auf dem Gerät – es gibt keinen Server und keinen Login.
 
-**Stand 0.10.0:**
+**Stand 0.11.0:**
 
 - **Bedienung wie c:geo:** feste Leiste unten (Start, Gespeichert, Karte, Suche, In der Nähe), Aktionen in Kopfleiste und ⋮-Menü
 - **Listen:** Kompassnadel je Cache, Farbstreifen für den Fundstatus, eigene Listen, Auswahlmodus, Sortierung
@@ -12,7 +12,9 @@ Bedienung und Look angelehnt an c:geo. Alle Daten bleiben auf dem Gerät – es 
 - **Kompass:** drehende Rose, Hinweis, Zielauswahl, wahlweise nur GPS
 - **Karte:** OpenStreetMap (nur online, angesehene Bereiche auch offline), Cache-Fenster, Wegpunkte, Linie zum Ziel, Blickrichtung, Kartendrehung, Ausschnitt als Liste
 - **Loggen:** offline, Vorlagen und Signatur mit Platzhaltern, Export als geocache_visits.txt
-- **Rätsel:** Variablen, berechnete Koordinaten mit Formeln (auch Bereiche wie `[:0-9]`), Projektion, Lösungsprüfer
+- **Rätsel:** Variablen, berechnete Koordinaten mit Formeln (frei oder Stelle für Stelle, auch Bereiche wie `[:0-9]`), Formeln aus dem Listing übernehmen, Peilung und Verschiebung, mögliche Punkte auf der Karte, Lösungsprüfer
+- **Entschlüsselung:** Caesar/ROT, Vigenère, Atbash, Morse, Braille, Binär/Hex, Buchstaben ↔ Zahlen, Handytasten, Polybios, Schnittpunkt zweier Peilungen, versteckte Koordinaten in Fotos
+- **Wegpunkte:** Typen, „besucht“, duplizieren; Koordinaten eintippen (viele Schreibweisen, auch UTM), einfügen, auf der Karte wählen oder per GPS mitteln
 - **Daten:** Import von GPX und Pocket-Query-ZIP, GPX-Export, Datensicherung als Datei
 
 ## Nutzung auf dem iPhone
@@ -41,7 +43,8 @@ src/
   icons/      selbst gezeichnete Symbole (Typen, Attribute, Bedienung)
   marks.ts    Fund-Markierung (Farben und Statustext)
   db.ts       lokale Datenbank (IndexedDB)
-  geo.ts      Entfernung, Richtung, Formatierung
+  geo.ts      Entfernung, Richtung, Projektion, Schnittpunkt
+  utm.ts      UTM-Koordinaten
   filters.ts  Filterlogik
   format.ts   Koordinaten, ROT13, Datum
   compass.ts  Winkelrechnung für den Pfeil
@@ -55,6 +58,8 @@ src/
   fieldnotes.ts Field Notes: Logtypen und Dateiformat für geocaching.com
   logDraft.ts Nicht gespeicherte Log-Entwürfe
   logTemplates.ts Log-Vorlagen, Signatur und Platzhalter
+  ciphers.ts  Entschlüsselung
+  exif.ts     versteckte Angaben in Fotos
   images.ts   Bilder aus Beschreibungen finden und offline speichern
   waypoints.ts Listing-Wegpunkte, eingetragene Koordinaten und eigene Wegpunkte zusammenführen
   update.ts   Neue App-Version erst auf der Startseite laden

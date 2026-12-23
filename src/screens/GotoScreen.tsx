@@ -17,14 +17,12 @@ export function GotoScreen({ onBack, onGo }: Props) {
       <div class="content">
         <CoordsEditor
           initial={null}
-          base={pos ?? { lat: 0, lon: 0 }}
-          baseLabel={pos ? 'Mein Standort' : 'Nullpunkt'}
-          pos={null}
+          bases={[]}
+          pos={pos}
           saveLabel="Navigieren"
           onCancel={onBack}
           onSave={(c) => onGo(c.lat, c.lon)}
         />
-        {!pos && <p class="nav-hint">Für die Projektion vom eigenen Standort wird GPS gebraucht.</p>}
       </div>
     </div>
   );

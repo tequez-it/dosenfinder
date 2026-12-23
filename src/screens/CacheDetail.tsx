@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
-  createList, deleteCaches, deleteOwnWaypoint, getDetails, getFieldNote, getLists, getSummary, getUserData, saveNote,
-  saveOwnWaypoint, setCacheLists, setCorrectedCoords, setFoundState, setWaypointCoords, type FoundState,
+  createList, deleteCaches, getDetails, getFieldNote, getLists, getSummary, getUserData, saveNote,
+  setCacheLists, setCorrectedCoords, setFoundState, type FoundState,
 } from '../db';
 import { AttributeIcon, attributeLabel } from '../components/AttributeIcon';
 import { CoordsEditor } from '../components/CoordsEditor';
@@ -11,22 +11,24 @@ import { MenuButton } from '../components/Menu';
 import { Stars } from '../components/Stars';
 import { TypeIcon } from '../components/TypeIcon';
 import { VariablesTab } from './VariablesTab';
+import { WaypointsTab } from './WaypointsTab';
+import { CoordsFormats } from '../components/CoordsFormats';
 import { ImagesTab } from './ImagesTab';
 import { findImages } from '../images';
 import { Icon } from '../icons/Icon';
-import { findCheckers, findCoordsInText, htmlToText } from '../tools';
+import { findCheckers } from '../tools';
 import { FIELD_NOTE_TYPES, type FieldNote } from '../fieldnotes';
 import { buildGpx } from '../gpx/export';
 import { shareOrDownload } from '../share';
 import { distance, formatDistance, formatRating, type LatLon } from '../geo';
-import { formatAgo, formatCoords, formatCoordsDot, formatDate, rot13 } from '../format';
+import { formatAgo, formatCoordsDot, formatDate, rot13 } from '../format';
 import { statusText } from '../marks';
 import { hashFor } from '../routes';
 import { sanitizeHtml } from '../sanitize';
 import { allWaypoints as mergeWaypoints, listingWaypoints } from '../waypoints';
 import { usePosition } from '../hooks/usePosition';
 import { useSetActiveList } from '../hooks/useLists';
-import { sizeName, typeDisplayName, type CacheDetails, type CacheListInfo, type CacheLog, type CacheSummary, type UserData, type Waypoint } from '../types';
+import { sizeName, typeDisplayName, type CacheDetails, type CacheListInfo, type CacheLog, type CacheSummary, type UserData } from '../types';
 
 interface Props {
   code: string;
@@ -193,6 +195,7 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
                     { icon: 'share', label: 'GPX exportieren', onClick: () => void exportGpx() },
                   ],
                 },
+                { icon: 'puzzle', label: 'Rätsel-Werkzeuge', onClick: () => (location.hash = hashFor({ name: 'tools', code: c.code })) },
                 { icon: 'near', label: 'Caches im Umkreis', onClick: () => (location.hash = hashFor({ name: 'results', kind: 'umkreis', q: c.code })) },
               ]}
             />
@@ -214,14 +217,15 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
         )}
         {tab === 'description' && <DescriptionTab c={c} d={d} user={user} onEditNote={() => setDialog('note')} />}
         {tab === 'logs' && <LogsTab d={d} note={note} onLog={onLog} />}
-        {tab === 'images' && <ImagesTab images={images} />}
-        {tab === 'variables' && <VariablesTab c={c} user={user} pos={pos} onChanged={reload} onNavigate={onNavigate} />}
+        {tab === 'images' && <ImagesTab images={images} code={c.code} onChanged={reload} />}
+        {tab === 'variables' && <VariablesTab c={c} d={d} user={user} pos={pos} onChanged={reload} onNavigate={onNavigate} onShowMap={onShowMap} />}
         {tab === 'waypoints' && (
           <WaypointsTab
             key={newWaypoint}
             startNew={newWaypoint > 0}
             c={c}
             d={d}
+            user={user}
             waypoints={allWaypoints}
             pos={pos}
             onNavigate={onNavigate}
@@ -235,8 +239,10 @@ export function CacheDetail({ code, onBack, onNavigate, onLog, onShowMap }: Prop
         <Dialog title="Koordinaten festlegen" onClose={() => setDialog(null)}>
           <CoordsEditor
             initial={{ lat: c.lat, lon: c.lon }}
-            base={user.original ?? { lat: c.lat, lon: c.lon }}
-            baseLabel="Listing-Koordinaten"
+            bases={[
+              { ...(user.original ?? { lat: c.lat, lon: c.lon }), label: 'Listing-Koordinaten' },
+              ...allWaypoints.flatMap((w) => (w.lat !== null && w.lon !== null ? [{ lat: w.lat, lon: w.lon, label: w.name }] : [])),
+            ]}
             pos={pos}
             onCancel={() => setDialog(null)}
             onSave={async (coords) => {
@@ -298,6 +304,7 @@ function DetailsTab(props: {
 }) {
   const { c, d, note, user, pos, onEditLists, onDelete } = props;
   const [attrText, setAttrText] = useState(false);
+  const [formats, setFormats] = useState<LatLon | null>(null);
   const [lists, setLists] = useState<CacheListInfo[]>([]);
   const setActiveList = useSetActiveList();
   useEffect(() => {
@@ -321,8 +328,8 @@ function DetailsTab(props: {
         {c.owner && <Row label="Besitzer" value={<a class="link" href={hashFor({ name: 'results', kind: 'besitzer', q: c.owner })}>{c.owner}</a>} />}
         {d?.placedAt && <Row label={c.type === 'event' ? 'Datum' : 'Versteckt'} value={formatDate(d.placedAt)} />}
         {d && (d.state || d.country) && <Row label="Bundesland" value={[d.state, d.country].filter(Boolean).join(', ')} />}
-        <Row label="Koordinaten" value={`${formatCoordsDot(c.lat, c.lon)}${c.corrected ? ' (korrigiert)' : ''}`} />
-        {c.corrected && user.original && <Row label="Original" value={formatCoordsDot(user.original.lat, user.original.lon)} />}
+        <Row label="Koordinaten" value={<button class="coords-link" onClick={() => setFormats({ lat: c.lat, lon: c.lon })}>{formatCoordsDot(c.lat, c.lon)}{c.corrected && ' (korrigiert)'}</button>} />
+        {c.corrected && user.original && <Row label="Original" value={<button class="coords-link" onClick={() => setFormats(user.original)}>{formatCoordsDot(user.original.lat, user.original.lon)}</button>} />}
         {lastLogs.length > 0 && (
           <Row
             label="Letzte Logs"
@@ -365,6 +372,7 @@ function DetailsTab(props: {
         <button class="square-btn" onClick={onEditLists} aria-label="Listen auswählen"><Icon name="editlist" /></button>
         <button class="square-btn" onClick={onDelete} aria-label="Vom Gerät löschen"><Icon name="trash" /></button>
       </div>
+      {formats && <CoordsFormats at={formats} onClose={() => setFormats(null)} />}
     </>
   );
 }
@@ -530,183 +538,6 @@ function LogsTab({ d, note, onLog }: { d: CacheDetails | undefined; note: FieldN
           <p class="nav-hint">Pocket Queries enthalten nur die letzten Logs.</p>
         </>
       )}
-    </section>
-  );
-}
-
-function WaypointsTab(props: {
-  c: CacheSummary;
-  d: CacheDetails | undefined;
-  waypoints: Waypoint[];
-  pos: LatLon | null;
-  onNavigate: (wp?: string) => void;
-  onShowMap: (wp?: string) => void;
-  onChanged: () => void;
-  /** gleich mit dem Formular für einen neuen Wegpunkt öffnen */
-  startNew: boolean;
-}) {
-  const { c, d, waypoints, pos, onNavigate, onShowMap, onChanged, startNew } = props;
-  // Koordinaten aus Beschreibung und Hinweis, die noch kein Wegpunkt sind (wie c:geo "Wegpunkte extrahieren")
-  const found = useMemo(() => {
-    if (!d) return [];
-    const text = [
-      d.shortDescriptionHtml ? htmlToText(d.shortDescription) : d.shortDescription,
-      d.longDescriptionHtml ? htmlToText(d.longDescription) : d.longDescription,
-      d.hint,
-    ].join('\n');
-    const known = [{ lat: c.lat, lon: c.lon }, ...waypoints.filter((w) => w.lat !== null && w.lon !== null).map((w) => ({ lat: w.lat!, lon: w.lon! }))];
-    return findCoordsInText(text).filter((p) => !known.some((k) => distance(k, p) < 2));
-  }, [d, waypoints, c.lat, c.lon]);
-  const adopt = async (list: typeof found) => {
-    let n = waypoints.filter((w) => w.own).length;
-    for (const p of list) {
-      n++;
-      await saveOwnWaypoint(c.code, {
-        code: `EIGEN${Date.now().toString(36).toUpperCase()}${n}`,
-        name: `Aus Beschreibung ${n}`,
-        type: 'Eigener Wegpunkt',
-        lat: p.lat,
-        lon: p.lon,
-        comment: p.text,
-      });
-    }
-    onChanged();
-  };
-  // null = kein Formular, 'new' = neuer Wegpunkt, sonst Code des bearbeiteten
-  const [editing, setEditing] = useState<string | null>(startNew ? 'new' : null);
-  const [name, setName] = useState(startNew ? `Eigener Wegpunkt ${waypoints.filter((x) => x.own).length + 1}` : '');
-  const [comment, setComment] = useState('');
-  const editWp = editing && editing !== 'new' ? waypoints.find((w) => w.code === editing) : undefined;
-  const fromListing = !!editWp && !editWp.own;
-
-  const startEdit = (w?: Waypoint) => {
-    setEditing(w ? w.code : 'new');
-    setName(w?.name ?? `Eigener Wegpunkt ${waypoints.filter((x) => x.own).length + 1}`);
-    setComment(w?.comment ?? '');
-    window.scrollTo(0, 0);
-  };
-
-  if (editing) {
-    return (
-      <section class="section section-first">
-        <h2>{editing === 'new' ? 'Wegpunkt hinzufügen' : fromListing ? editWp!.name : 'Wegpunkt bearbeiten'}</h2>
-        {fromListing ? (
-          // Name und Text stammen aus dem Listing, nur die Koordinaten fehlen
-          editWp!.comment && <p class="wp-comment">{editWp!.comment}</p>
-        ) : (
-          <>
-            <label class="form-title" for="wp-name">Name</label>
-            <input id="wp-name" class="field" value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
-            <label class="form-title" for="wp-comment">Notiz</label>
-            <input id="wp-comment" class="field" value={comment} onInput={(e) => setComment((e.target as HTMLInputElement).value)} />
-          </>
-        )}
-        <div class="form-title">Koordinaten</div>
-        <CoordsEditor
-          initial={editWp && editWp.lat !== null && editWp.lon !== null ? { lat: editWp.lat, lon: editWp.lon } : null}
-          base={{ lat: c.lat, lon: c.lon }}
-          baseLabel="Cache-Koordinaten"
-          pos={pos}
-          onCancel={() => setEditing(null)}
-          onSave={async (coords) => {
-            if (fromListing) {
-              await setWaypointCoords(c.code, editWp!.code, coords);
-              setEditing(null);
-              onChanged();
-              return;
-            }
-            await saveOwnWaypoint(c.code, {
-              code: editWp?.code ?? `EIGEN${Date.now().toString(36).toUpperCase()}`,
-              name: name.trim() || 'Eigener Wegpunkt',
-              type: 'Eigener Wegpunkt',
-              lat: coords.lat,
-              lon: coords.lon,
-              comment: comment.trim(),
-            });
-            setEditing(null);
-            onChanged();
-          }}
-        />
-      </section>
-    );
-  }
-
-  return (
-    <section class="section section-first">
-      <button class="secondary-btn add-wp" onClick={() => startEdit()}><Icon name="plus" /> Wegpunkt hinzufügen</button>
-      {found.length > 0 && (
-        <div class="found-coords">
-          <div class="found-coords-head">
-            <span>In der Beschreibung gefunden ({found.length})</span>
-            {found.length > 1 && <button class="text-btn" onClick={() => adopt(found)}>Alle übernehmen</button>}
-          </div>
-          {found.map((p) => (
-            <div class="found-coord">
-              <span>{formatCoords(p.lat, p.lon)}</span>
-              <button class="text-btn" onClick={() => adopt([p])}>Übernehmen</button>
-            </div>
-          ))}
-        </div>
-      )}
-      {waypoints.length === 0 && <div class="empty">Keine Wegpunkte.</div>}
-      <ul class="waypoints">
-        {waypoints.map((w) => {
-          const has = w.lat !== null && w.lon !== null;
-          return (
-            <li class={w.own ? 'wp-own' : ''}>
-              <div class="wp-main">
-                <div class="wp-name">{w.name}</div>
-                <div class="wp-meta">
-                  {w.own ? (w.calc ? 'Berechneter Wegpunkt' : 'Eigener Wegpunkt') : `${w.code} · ${w.type}`}
-                  {has && pos ? ` · ${formatDistance(distance(pos, { lat: w.lat!, lon: w.lon! }))}` : ''}
-                </div>
-                <div class="wp-meta">{has ? `${formatCoords(w.lat!, w.lon!)}${w.userCoords ? ' (von dir)' : ''}` : 'Keine Koordinaten'}</div>
-                {w.comment && <div class="wp-comment">{w.comment}</div>}
-                {!w.own && (!has || w.userCoords) && (
-                  <div class="wp-own-actions">
-                    <button class="text-btn" onClick={() => startEdit(w)}>{has ? 'Koordinaten ändern' : 'Koordinaten eintragen'}</button>
-                    {has && (
-                      <button
-                        class="text-btn danger"
-                        onClick={async () => {
-                          await setWaypointCoords(c.code, w.code, null);
-                          onChanged();
-                        }}
-                      >
-                        Entfernen
-                      </button>
-                    )}
-                  </div>
-                )}
-                {w.own && (
-                  <div class="wp-own-actions">
-                    <button class="text-btn" onClick={() => startEdit(w)}>Bearbeiten</button>
-                    <button
-                      class="text-btn danger"
-                      onClick={async () => {
-                        await deleteOwnWaypoint(c.code, w.code);
-                        onChanged();
-                      }}
-                    >
-                      Löschen
-                    </button>
-                  </div>
-                )}
-              </div>
-              {has && (
-                <div class="wp-actions">
-                  <button class="icon-btn" onClick={() => onShowMap(w.code)} aria-label={`${w.name} auf Karte zeigen`}>
-                    <Icon name="map" />
-                  </button>
-                  <button class="icon-btn" onClick={() => onNavigate(w.code)} aria-label={`Zu ${w.name} navigieren`}>
-                    <Icon name="compass" />
-                  </button>
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
     </section>
   );
 }

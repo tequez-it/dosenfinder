@@ -288,7 +288,20 @@ export async function saveOwnWaypoint(code: string, wp: Waypoint): Promise<void>
 }
 
 export async function deleteOwnWaypoint(code: string, wpCode: string): Promise<void> {
-  await updateUserData(code, (u) => ({ ...u, ownWaypoints: u.ownWaypoints.filter((w) => w.code !== wpCode) }));
+  await updateUserData(code, (u) => ({ ...u, ownWaypoints: u.ownWaypoints.filter((w) => w.code !== wpCode), visited: u.visited?.filter((x) => x !== wpCode) }));
+}
+
+/** Wegpunkt als besucht markieren oder die Markierung entfernen */
+export async function setWaypointVisited(code: string, wpCode: string, visited: boolean): Promise<void> {
+  await updateUserData(code, (u) => ({ ...u, visited: [...(u.visited ?? []).filter((x) => x !== wpCode), ...(visited ? [wpCode] : [])] }));
+}
+
+/** Eine Rätsel-Variable setzen, berechnete Wegpunkte rechnen sich dabei neu */
+export async function setVariable(code: string, name: string, value: string): Promise<void> {
+  await updateUserData(code, (u) => {
+    const variables = { ...u.variables, [name]: value };
+    return { ...u, variables, ownWaypoints: recalcWaypoints(u.ownWaypoints, u.calcCoords ?? [], variables) };
+  });
 }
 
 /** Trägt Koordinaten für einen Listing-Wegpunkt ein (null = wieder entfernen). */

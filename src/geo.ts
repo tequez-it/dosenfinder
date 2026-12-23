@@ -63,3 +63,27 @@ export function project(start: LatLon, bearingDeg: number, meters: number): LatL
   const lon2 = lon1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(lat1), Math.cos(d) - Math.sin(lat1) * Math.sin(lat2));
   return { lat: deg(lat2), lon: ((deg(lon2) + 540) % 360) - 180 };
 }
+
+/**
+ * Verschiebung um Tausendstel-Minuten, wie "Verschiebung" in c:geo:
+ * N 50° 59.100 um +23 verschoben ist N 50° 59.123.
+ */
+export function offset(start: LatLon, latMilli: number, lonMilli: number): LatLon {
+  return { lat: start.lat + latMilli / 60000, lon: ((start.lon + lonMilli / 60000 + 540) % 360) - 180 };
+}
+
+/** Schnittpunkt zweier Peilungen; null, wenn sie sich nicht (oder nur auf der Rückseite der Erde) treffen */
+export function intersection(a: LatLon, bearingA: number, b: LatLon, bearingB: number): LatLon | null {
+  const d = distance(a, b) / R;
+  if (d < 1e-9) return null;
+  const toB = bearing(a, b);
+  const toA = bearing(b, a);
+  // Winkel im Dreieck, jeweils mit Vorzeichen auf derselben Seite
+  const angA = rad(((bearingA - toB + 540) % 360) - 180);
+  const angB = rad(((toA - bearingB + 540) % 360) - 180);
+  if (Math.sin(angA) * Math.sin(angB) <= 1e-9) return null;
+  const angC = Math.acos(-Math.cos(angA) * Math.cos(angB) + Math.sin(angA) * Math.sin(angB) * Math.cos(d));
+  const side = Math.atan2(Math.sin(d) * Math.sin(angA) * Math.sin(angB), Math.cos(angB) + Math.cos(angA) * Math.cos(angC));
+  if (side < 0 || side > Math.PI / 2) return null;
+  return project(a, bearingA, side * R);
+}

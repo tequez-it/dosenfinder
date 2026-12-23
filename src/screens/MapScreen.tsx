@@ -21,8 +21,9 @@ import { requestCompass } from '../hooks/useHeading';
 import { Icon } from '../icons/Icon';
 import { TYPE_STYLE } from '../icons/shapes';
 import { useLists } from '../hooks/useLists';
-import { createIcon, createMe, createRing, ICON_STATES, iconName, type IconState } from '../map/icons';
+import { createIcon, createLabel, createMe, createRing, ICON_STATES, iconName, type IconState } from '../map/icons';
 import { getLastView, loadRotation, OSM_STYLE, ROTATION_LABELS, saveRotation, setLastView, type MapRotation } from '../map/mapView';
+import { clearPreview, getPreview } from '../map/preview';
 import { markFor, statusText } from '../marks';
 import type { FieldNote } from '../fieldnotes';
 import { appleMapsUrl } from './CacheDetail';
@@ -87,7 +88,8 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
   const { caches, notes, users, reload } = useCacheData();
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [showFilters, setShowFilters] = useState(false);
-  const [selected, setSelected] = useState<string | null>(target?.code ?? null);
+  // Bei der Vorschau möglicher Punkte bleibt das Cache-Fenster zu, damit man sie sieht
+  const [selected, setSelected] = useState<string | null>(target && (target.waypoint || !getPreview(target.code).length) ? target.code : null);
   const [selectedWp, setSelectedWp] = useState<string | null>(target?.waypoint ?? null);
   const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
   const [online, setOnline] = useState(navigator.onLine);
@@ -97,6 +99,10 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
   /** Karte steht nicht genordet: Knopf zum Zurückdrehen zeigen */
   const [bearing, setBearing] = useState(getLastView()?.bearing ?? 0);
   const touching = useRef(false);
+  /** Ausschnitt schon auf das Ziel eingestellt */
+  const centered = useRef(false);
+  /** mögliche Punkte einer Formel, nur zur Ansicht */
+  const [preview, setPreviewState] = useState(() => (target?.waypoint ? [] : getPreview(target?.code)));
   const position = usePosition();
   const pos = position.status === 'ok' ? position.pos : null;
   const listsState = useLists();
@@ -198,6 +204,15 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
           'circle-stroke-color': '#fff',
           'circle-stroke-width': 2,
         },
+      });
+
+      // Mögliche Punkte einer Formel mit Beschriftung
+      map.addSource('preview', { type: 'geojson', data: EMPTY });
+      map.addLayer({
+        id: 'preview',
+        type: 'symbol',
+        source: 'preview',
+        layout: { 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true },
       });
 
       map.addSource('selected', { type: 'geojson', data: EMPTY });
@@ -342,8 +357,26 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
     });
   }, [mapReady, waypoints, selectedWp]);
 
+  // Mögliche Punkte einer Formel einzeichnen und ins Bild holen
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const ratio = window.devicePixelRatio || 1;
+    preview.forEach((p, i) => {
+      if (!map.hasImage(`preview-${i}`)) map.addImage(`preview-${i}`, createLabel(p.label, ratio), { pixelRatio: ratio });
+    });
+    (map.getSource('preview') as GeoJSONSource).setData({
+      type: 'FeatureCollection',
+      features: preview.map((p, i) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lon, p.lat] }, properties: { icon: `preview-${i}` } })),
+    });
+    if (!preview.length) return;
+    centered.current = true;
+    const b = new maplibregl.LngLatBounds();
+    for (const p of preview) b.extend([p.lon, p.lat]);
+    map.fitBounds(b, { padding: { top: 90, left: 50, right: 50, bottom: 80 }, maxZoom: 17, duration: 0 });
+  }, [mapReady, preview]);
+
   // Beim Öffnen mit Ziel: Ziel und eigenen Standort ins Bild holen
-  const centered = useRef(false);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !targetPoint || centered.current) return;
@@ -473,7 +506,21 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
       <div class="map-wrap">
         <div ref={container} class="map" />
 
-        {!online && <div class="map-banner">Offline – nur schon angesehene Kartenbereiche sind verfügbar. Caches bleiben sichtbar.</div>}
+        {preview.length > 0 && (
+          <div class="map-banner map-preview">
+            <span>{preview.length === 1 ? 'Berechneter Punkt' : `${preview.length} mögliche Punkte`}</span>
+            <button
+              class="text-btn"
+              onClick={() => {
+                clearPreview();
+                setPreviewState([]);
+              }}
+            >
+              Ausblenden
+            </button>
+          </div>
+        )}
+        {!online && !preview.length && <div class="map-banner">Offline – nur schon angesehene Kartenbereiche sind verfügbar. Caches bleiben sichtbar.</div>}
 
         {caches !== null && total === 0 && (
           <div class="map-banner">

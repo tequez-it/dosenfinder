@@ -60,8 +60,8 @@ export function BackupScreen({ onBack }: Props) {
       <Header title="Sichern / Wiederherstellen" onBack={onBack} />
       <main class="content">
         <p>
-          Sichert alle Caches, Logs, Notizen, korrigierten Koordinaten, Wegpunkte und Listen in eine Datei. Vor dem
-          Löschen der App vom Homescreen unbedingt sichern.
+          Sichert alle Caches, Logs, Notizen, korrigierten Koordinaten, Wegpunkte, Variablen, Listen, Log-Vorlagen und
+          gespeicherten Filter in eine Datei. Bilder sind nicht dabei. Vor dem Löschen der App vom Homescreen unbedingt sichern.
         </p>
         <button class="primary-btn" disabled={busy} onClick={doBackup}>Sicherung erstellen</button>
         <button class="secondary-btn" disabled={busy} onClick={() => input.current?.click()}>Sicherung einspielen</button>
