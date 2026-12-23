@@ -14,6 +14,7 @@ export type Route =
   | { name: 'results'; kind: ResultKind; q: string }
   | { name: 'backup' }
   | { name: 'settings' }
+  | { name: 'offline' }
   | { name: 'tools'; code?: string }
   | { name: 'lists' }
   /** "Gehe zu": beliebige Koordinate eingeben */
@@ -44,6 +45,8 @@ export function parseHash(hash: string): Route {
       return { name: 'near' };
     case 'sichern':
       return { name: 'backup' };
+    case 'offlinekarten':
+      return { name: 'offline' };
     case 'werkzeuge':
       return { name: 'tools', code: parts[1] };
     case 'einstellungen':
@@ -94,6 +97,8 @@ export function hashFor(r: Route): string {
       return '#/sichern';
     case 'settings':
       return '#/einstellungen';
+    case 'offline':
+      return '#/offlinekarten';
     case 'tools':
       return `#/werkzeuge${r.code ? `/${encodeURIComponent(r.code)}` : ''}`;
     case 'results':

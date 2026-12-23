@@ -1,9 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import * as maplibregl from 'maplibre-gl';
 import type { GeoJSONSource, Map as MLMap, MapMouseEvent, PointLike } from 'maplibre-gl';
 import type { FeatureCollection } from 'geojson';
-import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import 'maplibre-gl/dist/maplibre-gl.css';
 import { getDetails, getUserData, getWaypoints, saveNote } from '../db';
 import { distance, formatDistance, formatRating } from '../geo';
 import { formatCoordsDot, formatDate } from '../format';
@@ -22,15 +19,16 @@ import { Icon } from '../icons/Icon';
 import { TYPE_STYLE } from '../icons/shapes';
 import { useLists } from '../hooks/useLists';
 import { createIcon, createLabel, createMe, createRing, ICON_STATES, iconName, type IconState } from '../map/icons';
-import { getLastView, loadRotation, OSM_STYLE, ROTATION_LABELS, saveRotation, setLastView, type MapRotation } from '../map/mapView';
+import { maplibregl, quietErrors } from '../map/maplibre';
+import { hasRegions } from '../map/offline';
+import { loadMapSource, MAP_SOURCE_LABELS, mapStyle, saveMapSource, showMapSource, type MapSource } from '../map/style';
+import { getLastView, loadRotation, ROTATION_LABELS, saveRotation, setLastView, type MapRotation } from '../map/mapView';
 import { clearPreview, getPreview } from '../map/preview';
 import { markFor, statusText } from '../marks';
 import type { FieldNote } from '../fieldnotes';
 import { appleMapsUrl } from './CacheDetail';
 import { ListTitle } from './CacheList';
 import { CACHE_TYPE_LABELS, sizeName, typeDisplayName, type CacheSummary, type CacheType, type Waypoint } from '../types';
-
-maplibregl.setWorkerUrl(workerUrl);
 
 interface Props {
   /** Ziel: Karte darauf ausrichten und Linie vom eigenen Standort zeichnen */
@@ -43,6 +41,7 @@ interface Props {
   onImport: () => void;
   /** Caches im Ausschnitt als Liste zeigen ("west,süd,ost,nord") */
   onList: (bounds: string) => void;
+  onOffline: () => void;
 }
 
 interface TargetPoint {
@@ -80,7 +79,7 @@ function cachesToGeoJSON(caches: CacheSummary[], notes: Map<string, FieldNote>):
   };
 }
 
-export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImport, onList }: Props) {
+export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImport, onList, onOffline }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MLMap | null>(null);
   const sheet = useRef<HTMLElement>(null);
@@ -95,6 +94,13 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
   const [online, setOnline] = useState(navigator.onLine);
   /** Karte läuft mit dem eigenen Standort mit, bis man sie verschiebt */
   const [follow, setFollow] = useState(false);
+  const [source, setSource] = useState<MapSource>(loadMapSource);
+  const [regions, setRegions] = useState(false);
+  useEffect(() => {
+    void hasRegions().then(setRegions);
+  }, []);
+  // Ohne Netz nützt die Online-Karte nichts: dann von selbst die gespeicherte zeigen
+  const shownSource: MapSource = source === 'osm' && !online && regions ? 'vektor' : source;
   const [rotation, setRotation] = useState<MapRotation>(loadRotation);
   /** Karte steht nicht genordet: Knopf zum Zurückdrehen zeigen */
   const [bearing, setBearing] = useState(getLastView()?.bearing ?? 0);
@@ -130,7 +136,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
     const last = target ? null : getLastView();
     const map = new maplibregl.Map({
       container: container.current,
-      style: OSM_STYLE,
+      style: mapStyle(shownSource),
       center: last ? [last.lng, last.lat] : [10.45, 51.16],
       zoom: last ? last.zoom : 5,
       bearing: last && loadRotation() !== 'off' ? last.bearing : 0,
@@ -139,6 +145,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
       touchPitch: false,
     });
     mapRef.current = map;
+    quietErrors(map);
     map.on('touchstart', () => (touching.current = true));
     map.on('touchend', (e) => (touching.current = e.originalEvent.touches.length > 0));
     map.on('touchcancel', () => (touching.current = false));
@@ -299,6 +306,11 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
     for (const c of visible) bounds.extend([c.lon, c.lat]);
     map.fitBounds(bounds, { padding: 50, maxZoom: 15, duration: 0 });
   }, [mapReady, visible]);
+
+  // Kartenquelle wechseln
+  useEffect(() => {
+    if (mapRef.current && mapReady) showMapSource(mapRef.current, shownSource);
+  }, [mapReady, shownSource]);
 
   // Kartendrehung einstellen
   useEffect(() => {
@@ -485,6 +497,19 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
               items={[
                 total > 0 && { icon: 'list', label: 'Als Liste anzeigen', onClick: showAsList },
                 {
+                  icon: 'layers',
+                  label: 'Kartenquelle',
+                  items: (Object.keys(MAP_SOURCE_LABELS) as MapSource[]).map((s) => ({
+                    icon: s === source ? ('check' as const) : undefined,
+                    label: MAP_SOURCE_LABELS[s],
+                    onClick: () => {
+                      saveMapSource(s);
+                      setSource(s);
+                    },
+                  })),
+                },
+                { icon: 'download', label: 'Offline-Karten', onClick: onOffline },
+                {
                   icon: 'rotate',
                   label: `Kartendrehung: ${ROTATION_LABELS[rotation]}`,
                   items: (Object.keys(ROTATION_LABELS) as MapRotation[]).map((r) => ({
@@ -520,7 +545,7 @@ export function MapScreen({ target, onBack, onDetails, onNavigate, onLog, onImpo
             </button>
           </div>
         )}
-        {!online && !preview.length && <div class="map-banner">Offline – nur schon angesehene Kartenbereiche sind verfügbar. Caches bleiben sichtbar.</div>}
+        {!online && !preview.length && total > 0 && <div class="map-banner">{regions ? 'Offline – die gespeicherte Karte wird gezeigt.' : 'Offline – nur schon angesehene Kartenbereiche sind verfügbar. Karten für unterwegs: ⋮ → „Offline-Karten“.'}</div>}
 
         {caches !== null && total === 0 && (
           <div class="map-banner">

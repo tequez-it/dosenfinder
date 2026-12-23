@@ -13,6 +13,7 @@ import { SearchScreen } from './screens/SearchScreen';
 import { BackupScreen } from './screens/BackupScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { ToolsScreen } from './screens/ToolsScreen';
+import { OfflineMapsScreen } from './screens/OfflineMapsScreen';
 import { Header } from './components/Header';
 import { NavBar } from './components/NavBar';
 import { hashFor, parseHash, type Route } from './routes';
@@ -68,6 +69,7 @@ type MapProps = {
   onLog: (code: string) => void;
   onImport: () => void;
   onList: (bounds: string) => void;
+  onOffline: () => void;
 };
 let MapScreenCache: ComponentType<MapProps> | null = null;
 
@@ -161,6 +163,8 @@ function Screen({ route }: { route: Route }) {
       return <SearchScreen go={go} />;
     case 'backup':
       return <BackupScreen onBack={() => back({ name: 'home' })} />;
+    case 'offline':
+      return <OfflineMapsScreen onBack={() => back({ name: 'map' })} onShowMap={() => go({ name: 'map' })} />;
     case 'tools':
       return <ToolsScreen key={route.code ?? ''} code={route.code} onBack={() => back(route.code ? { name: 'cache', code: route.code } : { name: 'home' })} />;
     case 'settings':
@@ -175,6 +179,7 @@ function Screen({ route }: { route: Route }) {
           onNavigate={(code, waypoint) => goNav({ name: 'nav', code, waypoint })}
           onLog={(code) => go({ name: 'log', code })}
           onImport={() => go({ name: 'import' })}
+          onOffline={() => go({ name: 'offline' })}
           onList={(bounds) => go({ name: 'results', kind: 'karte', q: bounds })}
         />
       );

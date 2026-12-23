@@ -1,14 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import * as maplibregl from 'maplibre-gl';
-import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import 'maplibre-gl/dist/maplibre-gl.css';
 import { Header, IconButton } from '../components/Header';
 import { formatCoordsDot } from '../format';
 import type { LatLon } from '../geo';
 import { Icon } from '../icons/Icon';
-import { OSM_STYLE } from '../map/mapView';
-
-maplibregl.setWorkerUrl(workerUrl);
+import { maplibregl, quietErrors } from '../map/maplibre';
+import { hasRegions } from '../map/offline';
+import { loadMapSource, mapStyle, showMapSource } from '../map/style';
 
 export interface MapPickerProps {
   start: LatLon;
@@ -28,7 +25,7 @@ export function MapPicker({ start, marker, pos, onPick, onClose }: MapPickerProp
   useEffect(() => {
     const m = new maplibregl.Map({
       container: container.current!,
-      style: OSM_STYLE,
+      style: mapStyle(loadMapSource()),
       center: [start.lon, start.lat],
       zoom: 16,
       attributionControl: { compact: true },
@@ -40,6 +37,9 @@ export function MapPicker({ start, marker, pos, onPick, onClose }: MapPickerProp
       const c = m.getCenter();
       setCenter({ lat: c.lat, lon: ((c.lng + 540) % 360) - 180 });
     });
+    quietErrors(m);
+    // Ohne Netz die Offline-Karte nehmen, wenn es eine gibt
+    if (!navigator.onLine) void hasRegions().then((yes) => yes && m.once('load', () => showMapSource(m, 'vektor')));
     if (marker) new maplibregl.Marker({ color: '#f39200' }).setLngLat([marker.lon, marker.lat]).addTo(m);
     map.current = m;
     return () => m.remove();
