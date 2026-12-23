@@ -22,6 +22,8 @@ export interface FieldNote {
   /** schon in einer exportierten Datei enthalten */
   exported: boolean;
   updatedAt: number;
+  /** Diese Note hat den Cache als gefunden markiert (fehlt bei Notes aus Version 0.8.0 und älter) */
+  setFound?: boolean;
 }
 
 export const FIELD_NOTE_TYPES: Record<FieldNoteType, { label: string; gc: string; cls: string }> = {
@@ -43,6 +45,18 @@ export function typesFor(cacheType: CacheType): FieldNoteType[] {
 /** Zählt als Fund – der Cache wird dann in der App als gefunden markiert */
 export function countsAsFind(t: FieldNoteType): boolean {
   return t === 'found' || t === 'attended' || t === 'webcam';
+}
+
+/**
+ * Fund-Markierung des Caches nach dem Speichern (next = neuer Logtyp) oder
+ * Löschen (next = null) einer Field Note. Ein Fund, der schon vorher bekannt war
+ * (z. B. aus der Pocket Query), bleibt dabei immer erhalten.
+ */
+export function foundAfter(found: boolean, next: FieldNoteType | null, prev?: FieldNote): { found: boolean; setFound: boolean } {
+  const byPrev = !!prev && countsAsFind(prev.type) && prev.setFound !== false;
+  const before = found && !byPrev;
+  const isFind = next !== null && countsAsFind(next);
+  return { found: isFind || before, setFound: isFind && !before };
 }
 
 function utcStamp(iso: string): string {

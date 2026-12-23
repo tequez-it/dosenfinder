@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { addToList, deleteCaches, getAllSummaries, getDetails, getSummary, getUserData, removeFromList } from '../db';
 import { buildGpx } from '../gpx/export';
 import { shareOrDownload } from '../share';
+import { listingWaypoints } from '../waypoints';
 import { useLists } from '../hooks/useLists';
 import { ListPicker } from '../components/ListPicker';
 import { bearing, cardinal, distance, formatDistance, formatRating } from '../geo';
@@ -272,7 +273,7 @@ function BulkActions(props: {
               const items = [];
               for (const code of codes) {
                 const [summary, details, user] = await Promise.all([getSummary(code), getDetails(code), getUserData(code)]);
-                if (summary) items.push({ summary, details, ownWaypoints: user.ownWaypoints });
+                if (summary) items.push({ summary, details: details && { ...details, waypoints: listingWaypoints(details, user) }, ownWaypoints: user.ownWaypoints });
               }
               const date = new Date().toISOString().slice(0, 10);
               await shareOrDownload(buildGpx(items), `dosenfinder-${date}.gpx`, 'application/gpx+xml');

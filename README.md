@@ -3,7 +3,7 @@
 Web-App (PWA) fürs iPhone, um Geocaches aus GPX-Dateien und Pocket Queries offline zu finden.
 Bedienung und Look angelehnt an c:geo. Alle Daten bleiben auf dem Gerät – es gibt keinen Server und keinen Login.
 
-**Stand 0.8.0:** Import (GPX / Pocket-Query-ZIP inkl. Wegpunkte), Cache-Liste nach Entfernung, Filter (Typ, D/T, gefunden),
+**Stand 0.8.1:** Import (GPX / Pocket-Query-ZIP inkl. Wegpunkte), Cache-Liste nach Entfernung, Filter (Typ, D/T, gefunden),
 Cache-Details mit Reitern wie c:geo (Details, Beschreibung, Logbuch, Wegpunkte), Suche und Sortierung in der Liste, Navigation mit Kompass zu Cache oder Wegpunkt,
 Karte mit Cache-Symbolen, Ziel-Linie und Wegpunkten (OpenStreetMap, nur online), Field Notes (offline loggen, Export als geocache_visits.txt),
 persönliche Notiz, korrigierte Koordinaten, eigene Wegpunkte (auch per Projektion), Datensicherung als Datei, deutsche Attribut-Namen,
@@ -30,7 +30,7 @@ Technik: Vite, Preact, TypeScript, IndexedDB (`idb`), ZIP-Entpacken mit `fflate`
 
 ```
 src/
-  gpx/        GPX-Parser, Datei-Import (GPX + ZIP) und GPX-Export
+  gpx/        GPX-Parser, Datei-Import (GPX + ZIP), Zusammenführen der Logs und GPX-Export
   screens/    Startseite, Liste, Listen, Karte, Import, Details, Navigation, Field Notes
   map/        Karten-Symbole und Kartenstil
   components/ Kopfleiste, Typ-Symbole, Filter
@@ -47,6 +47,9 @@ src/
   formula/    Formel-Rechner und berechnete Koordinaten (nach c:geo)
   tools.ts    Koordinaten in Beschreibungen finden, Lösungsprüfer erkennen
   fieldnotes.ts Field Notes: Logtypen und Dateiformat für geocaching.com
+  logDraft.ts Nicht gespeicherte Log-Entwürfe
+  waypoints.ts Listing-Wegpunkte, eingetragene Koordinaten und eigene Wegpunkte zusammenführen
+  update.ts   Neue App-Version erst auf der Startseite laden
 testdata/     selbst erstellte, erfundene Testdaten
 ```
 

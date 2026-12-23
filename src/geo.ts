@@ -33,10 +33,16 @@ export function cardinal(deg: number): string {
 const nf1 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
 const nf0 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 });
 
+const km2 = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const km1 = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+/** Genauigkeit wie c:geo: unter 10 km in 10-m-Schritten, unter 100 km in 100-m-Schritten */
 export function formatDistance(m: number): string {
-  if (m < 1000) return `${m < 100 ? nf1.format(m) : nf0.format(m)} m`;
-  if (m < 100000) return `${nf1.format(m / 1000)} km`;
-  return `${nf0.format(m / 1000)} km`;
+  if (m < 999.5) return `${m < 100 ? nf1.format(m) : nf0.format(m)} m`;
+  const km = m / 1000;
+  if (km < 9.995) return `${km2.format(km)} km`;
+  if (km < 99.95) return `${km1.format(km)} km`;
+  return `${nf0.format(km)} km`;
 }
 
 /** D/T-Wertung wie "2,5" */

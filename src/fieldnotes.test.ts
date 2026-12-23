@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildFieldNotesText, encodeUtf16le, typesFor, type FieldNote } from './fieldnotes';
+import { buildFieldNotesText, encodeUtf16le, foundAfter, typesFor, type FieldNote } from './fieldnotes';
 
 const note = (p: Partial<FieldNote>): FieldNote => ({
   code: 'GCTEST1',
@@ -34,5 +34,23 @@ describe('Field Notes', () => {
   it('Logtypen je Cache-Typ', () => {
     expect(typesFor('event')).toEqual(['attended', 'note']);
     expect(typesFor('traditional')[0]).toBe('found');
+  });
+
+  it('Fund-Markierung: von der Note gesetzt und mit ihr wieder zurückgenommen', () => {
+    // offen → gefunden geloggt
+    expect(foundAfter(false, 'found')).toEqual({ found: true, setFound: true });
+    const prev = note({ setFound: true });
+    // auf DNF geändert, gelöscht, nur Text geändert
+    expect(foundAfter(true, 'dnf', prev)).toEqual({ found: false, setFound: false });
+    expect(foundAfter(true, null, prev).found).toBe(false);
+    expect(foundAfter(true, 'found', prev)).toEqual({ found: true, setFound: true });
+    // Notes aus älteren Versionen ohne die Angabe
+    expect(foundAfter(true, null, note({})).found).toBe(false);
+  });
+
+  it('Fund-Markierung: ein schon bekannter Fund bleibt erhalten', () => {
+    expect(foundAfter(true, 'found')).toEqual({ found: true, setFound: false });
+    expect(foundAfter(true, null, note({ setFound: false })).found).toBe(true);
+    expect(foundAfter(true, 'note').found).toBe(true);
   });
 });
